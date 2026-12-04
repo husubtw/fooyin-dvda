@@ -1,0 +1,14 @@
+refs/
+build/
+build-*/
+compile_commands.json
+*.iso
+*.aob
+*.mlp
+*.thd
+*.xml
+.cache/
+AGENTS.md
+.agents/
+SPEC.md
+DVDA_REFERENCE_AUDIT.md

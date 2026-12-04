@@ -1,0 +1,15 @@
+{
+    "Name" : "DVD-Audio",
+    "Version" : "${PROJECT_VERSION}",
+    "Author" : "husubtw",
+    "Copyright" : "Copyright © 2026, husubtw",
+    "License" : [ "This plugin is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.",
+                  "",
+                  "This plugin is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for more details.",
+                  "",
+                  "You should have received a copy of the GNU General Public License along with this plugin.  If not, see <https://www.gnu.org/licenses/>"
+                ],
+    "Category" : "Audio.Input",
+    "Description" : "Bit-perfect DVD-Audio (.iso, AUDIO_TS.IFO, .aob, .mlp, .thd) input plugin with native Linux CPPM/CPRM decryption and dvda_metabase v1.2 support",
+    "Url" : "https://github.com/husubtw/fooyin-dvda"
+}
