@@ -13,9 +13,9 @@ find_package(Fooyin 0.15.1 REQUIRED)
 set(DVDA_PLUGIN_INSTALL_DIR "${FOOYIN_PLUGIN_INSTALL_DIR}" CACHE STRING "Plugin install dir")
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(LIBAVCODEC REQUIRED IMPORTED_TARGET libavcodec>=61)
-pkg_check_modules(LIBAVUTIL REQUIRED IMPORTED_TARGET libavutil>=59)
-pkg_check_modules(LIBDVDREAD REQUIRED IMPORTED_TARGET dvdread>=7.0)
+pkg_check_modules(LIBAVCODEC REQUIRED IMPORTED_TARGET libavcodec>=60)
+pkg_check_modules(LIBAVUTIL REQUIRED IMPORTED_TARGET libavutil>=58)
+pkg_check_modules(LIBDVDREAD REQUIRED IMPORTED_TARGET dvdread>=6.1)
 find_package(pugixml REQUIRED)
 
 add_library(dvda_core STATIC
@@ -56,6 +56,9 @@ target_compile_options(dvda_core
         -Wextra
         -Wpedantic
 )
+if(LIBDVDREAD_VERSION VERSION_GREATER_EQUAL "7.0")
+    target_compile_definitions(dvda_core PRIVATE DVDA_HAVE_DVDOPENSTREAMAUDIO=1)
+endif()
 target_link_libraries(dvda_core
     PRIVATE
         PkgConfig::LIBAVCODEC
@@ -98,6 +101,17 @@ target_link_libraries(dvda_logic
         Fooyin::Utils
 )
 
+set(DVDA_GUI_SOURCES
+    src/gui/dvdaplugin.h
+    src/gui/dvdaplugin.cpp
+    src/gui/dvdasettingswidget.h
+    src/gui/dvdasettingswidget.cpp
+    src/gui/dvdasettingspage.h
+    src/gui/dvdasettingspage.cpp
+    src/gui/dvdapluginconfig.h
+    src/gui/dvdapluginconfig.cpp
+)
+
 create_fooyin_plugin(
     dvda
     NO_INSTALL
@@ -108,14 +122,7 @@ create_fooyin_plugin(
         Fooyin::Gui
         Fooyin::Utils
     SOURCES
-        src/gui/dvdaplugin.h
-        src/gui/dvdaplugin.cpp
-        src/gui/dvdasettingswidget.h
-        src/gui/dvdasettingswidget.cpp
-        src/gui/dvdasettingspage.h
-        src/gui/dvdasettingspage.cpp
-        src/gui/dvdapluginconfig.h
-        src/gui/dvdapluginconfig.cpp
+        ${DVDA_GUI_SOURCES}
 )
 
 target_compile_features(dvda PRIVATE cxx_std_23)
@@ -138,7 +145,7 @@ if(NOT CMAKE_SKIP_INSTALL_RULES)
 endif()
 
 if(DVDA_BUILD_BUNDLE)
-    create_fooyin_plugin_bundle(dvda NAME dvda)
+    create_fooyin_plugin_bundle(dvda NAME dvda LICENSE_FILES LICENSE)
 endif()
 
 if(DVDA_BUILD_TESTS)
@@ -155,6 +162,7 @@ if(DVDA_BUILD_TESTS)
         tests/core/test_metabase.cpp
     )
     target_compile_features(dvda_core_tests PRIVATE cxx_std_23)
+    target_include_directories(dvda_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     set_target_properties(dvda_core_tests PROPERTIES
         CXX_EXTENSIONS OFF
     )
@@ -175,6 +183,7 @@ if(DVDA_BUILD_TESTS)
         tests/plugin/test_dvda_plugin.cpp
     )
     target_compile_features(dvda_plugin_tests PRIVATE cxx_std_23)
+    target_include_directories(dvda_plugin_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     set_target_properties(dvda_plugin_tests PROPERTIES
         CXX_EXTENSIONS OFF
     )
@@ -198,5 +207,41 @@ if(DVDA_BUILD_TESTS)
     gtest_discover_tests(dvda_plugin_tests
         PROPERTIES
             ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0"
+    )
+
+    add_executable(dvda_gui_tests
+        tests/gui/test_dvda_gui.cpp
+        ${DVDA_GUI_SOURCES}
+    )
+    target_compile_features(dvda_gui_tests PRIVATE cxx_std_23)
+    set_target_properties(dvda_gui_tests PROPERTIES
+        AUTOMOC ON
+        CXX_EXTENSIONS OFF
+    )
+    target_include_directories(dvda_gui_tests
+        PRIVATE
+            "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+    target_compile_definitions(dvda_gui_tests
+        PRIVATE
+            QT_USE_QSTRINGBUILDER
+    )
+    target_compile_options(dvda_gui_tests
+        PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+    )
+    target_link_libraries(dvda_gui_tests
+        PRIVATE
+            dvda_logic
+            Fooyin::Core
+            Fooyin::Gui
+            Fooyin::Utils
+            GTest::gtest_main
+    )
+    gtest_discover_tests(dvda_gui_tests
+        PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0"
     )
 endif()

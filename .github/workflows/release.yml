@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FOOYIN_SDK_VERSION: 0.16.0
+  FOOYIN_SDK_URL: https://github.com/fooyin/fooyin/releases/download/v0.16.0/fooyin-sdk-0.16.0-linux-x64-qt6.4.tar.xz
+  FOOYIN_SDK_SHA256: 4387040034e5dfb99c2bb3b91673b63974a27cf9f9011992da39b6d619fa32e0
+
+jobs:
+  package-linux-x64:
+    name: Build & Package Linux x64 (.fyplugin)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --yes --no-install-recommends \
+            ca-certificates \
+            cmake \
+            curl \
+            ffmpeg \
+            g++ \
+            libarchive13t64 \
+            libavcodec-dev \
+            libavutil-dev \
+            libdvdread-dev \
+            libgtest-dev \
+            libicu74 \
+            libpugixml-dev \
+            libqcoro6core0t64 \
+            libqcoro6network0t64 \
+            libqt6sql6-sqlite \
+            libqt6svg6 \
+            libtag1v5 \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            unzip \
+            xz-utils \
+            zlib1g
+
+      - name: Download and verify fooyin SDK
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fooyin-sdk"
+          curl -fsSL "${FOOYIN_SDK_URL}" -o "${RUNNER_TEMP}/fooyin-sdk.tar.xz"
+          echo "${FOOYIN_SDK_SHA256}  ${RUNNER_TEMP}/fooyin-sdk.tar.xz" | sha256sum -c -
+          tar -xJf "${RUNNER_TEMP}/fooyin-sdk.tar.xz" -C "${RUNNER_TEMP}/fooyin-sdk" --strip-components=1
+
+      - name: Run unit tests against SDK
+        run: |
+          cmake -S . -B build-test -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/fooyin-sdk" \
+            -DDVDA_BUILD_TESTS=ON
+          cmake --build build-test
+          ctest --test-dir build-test --output-on-failure
+
+      - name: Build .fyplugin bundle
+        run: |
+          cmake -S . -B build-bundle -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/fooyin-sdk" \
+            -DDVDA_BUILD_BUNDLE=ON \
+            -DDVDA_BUILD_TESTS=OFF
+          cmake --build build-bundle --target package_plugin
+
+      - name: Verify bundle contents and linkage
+        run: |
+          BUNDLE="build-bundle/dvda-linux-x64.fyplugin"
+          BUNDLE_LIST="$(unzip -l "${BUNDLE}")"
+          printf '%s\n' "${BUNDLE_LIST}"
+          printf '%s\n' "${BUNDLE_LIST}" | grep -q 'linux-x64/fyplugin_dvda.so'
+          printf '%s\n' "${BUNDLE_LIST}" | grep -q 'licenses/LICENSE'
+          LDD_OUT="$(LD_LIBRARY_PATH="${RUNNER_TEMP}/fooyin-sdk/lib/fooyin" ldd -r build-bundle/fyplugin_dvda.so 2>&1)" \
+            || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if printf '%s\n' "${LDD_OUT}" | grep -Eq 'not found|undefined symbol'; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p dist
+          cp build-bundle/dvda-linux-x64.fyplugin dist/
+          (cd dist && sha256sum dvda-linux-x64.fyplugin > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dvda-linux-x64-bundle
+          path: |
+            dist/dvda-linux-x64.fyplugin
+            dist/SHA256SUMS.txt
+
+      - name: Extract changelog notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v ver="${VERSION}" '
+            index($0, "## [" ver "]") == 1 { start=1; next }
+            /^## \[/ && start { exit }
+            start { print }
+          ' CHANGELOG.md > dist/RELEASE_NOTES.md || true
+          grep -q '[^[:space:]]' dist/RELEASE_NOTES.md || rm -f dist/RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: ${{ hashFiles('dist/RELEASE_NOTES.md') != '' && 'dist/RELEASE_NOTES.md' || '' }}
+          generate_release_notes: true
+          files: |
+            dist/dvda-linux-x64.fyplugin
+            dist/SHA256SUMS.txt

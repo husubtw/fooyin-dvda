@@ -51,6 +51,10 @@ struct MlpDecodeResult
 
 [[nodiscard]] std::optional<size_t> findMajorSyncOffset(std::span<const uint8_t> data, size_t startOffset = 0) noexcept;
 
+// Finds the next access-unit offset whose major sync header passes full CRC-16 and field validation.
+[[nodiscard]] std::optional<size_t> findValidatedMajorSyncOffset(std::span<const uint8_t> data,
+                                                                 size_t startOffset = 0) noexcept;
+
 // Computes the 16-bit MLP/TrueHD major-sync checksum (CRC-16 poly 0x002D over
 // bytes [0, len-2) XOR'd with the big-endian uint16 at [len-2, len)).
 [[nodiscard]] uint16_t computeMlpChecksum16(std::span<const uint8_t> data) noexcept;

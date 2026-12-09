@@ -1,6 +1,7 @@
 #include "core/dvda_disc.h"
 #include "core/dvda_media.h"
 #include "core/dvda_udf.h"
+#include "test_dvda_fixtures.h"
 
 #include <gtest/gtest.h>
 
@@ -21,287 +22,9 @@
 namespace {
 
 using namespace dvda;
+using namespace dvda::test;
 
 constexpr size_t kBlockSize = kDvdBlockSize;
-
-void writeLe16(std::vector<uint8_t>& buf, size_t off, uint16_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>(v & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((static_cast<uint32_t>(v) >> 8U) & 0xFFU);
-}
-
-void writeLe32(std::vector<uint8_t>& buf, size_t off, uint32_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>(v & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-    buf[off + 2] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-    buf[off + 3] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-}
-
-void writeBe16(std::vector<uint8_t>& buf, size_t off, uint16_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((static_cast<uint32_t>(v) >> 8U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-void writeBe32(std::vector<uint8_t>& buf, size_t off, uint32_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-    buf[off + 2] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-    buf[off + 3] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-struct UdfFeSpec
-{
-    uint32_t feRelLba{0};
-    uint8_t fileType{0};
-    uint32_t dataRelLba{0};
-    uint32_t dataLen{0};
-};
-
-struct UdfFidSpec
-{
-    size_t dirBase{0};
-    std::string_view name;
-    uint32_t targetFeRelLba{0};
-    uint8_t characteristics{0};
-};
-
-// Builds a minimal valid UDF 1.02 ISO image readable by libdvdread 7.1.1.
-std::vector<uint8_t> buildSyntheticUdfIso(const std::string& volId,
-                                          const std::vector<std::pair<std::string, std::vector<uint8_t>>>& audioTsFiles)
-{
-    constexpr uint32_t kPartStart = 300;
-    constexpr uint32_t kPartLen   = 500;
-    std::vector<uint8_t> iso(static_cast<size_t>(kPartStart + kPartLen) * kBlockSize, 0);
-
-    const auto sectorOff = [](uint32_t lba) -> size_t {
-        return static_cast<size_t>(lba) * kBlockSize;
-    };
-
-    // LBA 256: AVDP
-    const size_t avdp = sectorOff(256);
-    writeLe16(iso, avdp + 0, 2);                   // TagID = 2 (AVDP)
-    writeLe32(iso, avdp + 16, 4U * kDvdBlockSize); // MVDS length
-    writeLe32(iso, avdp + 20, 32);                 // MVDS location
-    writeLe32(iso, avdp + 24, 4U * kDvdBlockSize); // RVDS length
-    writeLe32(iso, avdp + 28, 32);                 // RVDS location
-
-    // LBA 32: PVD
-    const size_t pvd = sectorOff(32);
-    writeLe16(iso, pvd + 0, 1); // TagID = 1 (PVD)
-    iso[pvd + 24]     = 8;      // 8-bit OSTA compressed unicode
-    const size_t vlen = std::min<size_t>(volId.size(), 30U);
-    std::memcpy(iso.data() + pvd + 25, volId.data(), vlen);
-    iso[pvd + 24 + 31] = static_cast<uint8_t>(vlen + 1U);
-
-    // LBA 33: Partition Descriptor
-    const size_t pd = sectorOff(33);
-    writeLe16(iso, pd + 0, 5);  // TagID = 5 (PD)
-    writeLe16(iso, pd + 22, 0); // PartitionNumber = 0
-    writeLe32(iso, pd + 188, kPartStart);
-    writeLe32(iso, pd + 192, kPartLen);
-
-    // LBA 34: Logical Volume Descriptor
-    const size_t lvd = sectorOff(34);
-    writeLe16(iso, lvd + 0, 6); // TagID = 6 (LVD)
-    writeLe32(iso, lvd + 212, kDvdBlockSize);
-    writeLe32(iso, lvd + 248, kDvdBlockSize); // FSD LongAD length
-    writeLe32(iso, lvd + 252, 0);             // FSD LongAD location = rel 0
-    writeLe16(iso, lvd + 256, 0);             // FSD LongAD partition = 0
-
-    // LBA 35: Terminating Descriptor
-    writeLe16(iso, sectorOff(35), 8);
-
-    // rel 0: FSD
-    const size_t fsd = sectorOff(kPartStart + 0);
-    writeLe16(iso, fsd + 0, 256);             // TagID = 256 (FSD)
-    writeLe32(iso, fsd + 400, kDvdBlockSize); // RootICB length
-    writeLe32(iso, fsd + 404, 1);             // RootICB location = rel 1
-    writeLe16(iso, fsd + 408, 0);             // RootICB partition = 0
-
-    const auto writeFileEntry = [&](UdfFeSpec spec) {
-        const size_t fe = sectorOff(kPartStart + spec.feRelLba);
-        writeLe16(iso, fe + 0, 261); // TagID = 261 (FE)
-        iso[fe + 16 + 11] = spec.fileType;
-        writeLe16(iso, fe + 16 + 18, 0); // flags: ShortAD (0)
-        writeLe32(iso, fe + 56, spec.dataLen);
-        writeLe32(iso, fe + 60, spec.dataLen);
-        writeLe32(iso, fe + 168, 0); // L_EA
-        writeLe32(iso, fe + 172, 8); // L_AD (1 ShortAD = 8 bytes)
-        writeLe32(iso, fe + 176, spec.dataLen);
-        writeLe32(iso, fe + 180, spec.dataRelLba);
-    };
-
-    const auto appendFid = [&](const UdfFidSpec& spec, size_t& cursor) {
-        const size_t off = spec.dirBase + cursor;
-        writeLe16(iso, off + 0, 257); // TagID = 257 (FID)
-        iso[off + 18]  = spec.characteristics;
-        const auto lfi = static_cast<uint8_t>(spec.name.size() + 1U); // +1 for OSTA CS0 byte (8)
-        iso[off + 19]  = lfi;
-        writeLe32(iso, off + 20, kDvdBlockSize); // ICB LongAD len
-        writeLe32(iso, off + 24, spec.targetFeRelLba);
-        writeLe16(iso, off + 28, 0);
-        writeLe16(iso, off + 36, 0); // L_IU
-        iso[off + 38] = 8;           // 8-bit OSTA
-        std::memcpy(iso.data() + off + 39, spec.name.data(), spec.name.size());
-        cursor += static_cast<size_t>(4U) * ((38U + static_cast<size_t>(lfi) + 3U) / 4U);
-    };
-
-    // Root dir FID block at rel 2
-    size_t rootDirLen = 0;
-    appendFid({.dirBase = sectorOff(kPartStart + 2), .name = "AUDIO_TS", .targetFeRelLba = 3, .characteristics = 2},
-              rootDirLen);
-    writeFileEntry({.feRelLba = 1, .fileType = 4, .dataRelLba = 2, .dataLen = static_cast<uint32_t>(rootDirLen)});
-
-    // AUDIO_TS dir FID block at rel 4
-    size_t audioDirLen   = 0;
-    uint32_t nextDataRel = 20;
-    for(size_t i = 0; i < audioTsFiles.size(); ++i) {
-        const auto feRel            = static_cast<uint32_t>(5U + i);
-        const auto& [name, content] = audioTsFiles[i];
-        const auto blocks           = static_cast<uint32_t>((content.size() + kBlockSize - 1U) / kBlockSize);
-        if(!content.empty()) {
-            std::memcpy(iso.data() + sectorOff(kPartStart + nextDataRel), content.data(), content.size());
-        }
-        writeFileEntry({
-            .feRelLba   = feRel,
-            .fileType   = 5,
-            .dataRelLba = nextDataRel,
-            .dataLen    = static_cast<uint32_t>(content.size()),
-        });
-        appendFid({.dirBase = sectorOff(kPartStart + 4), .name = name, .targetFeRelLba = feRel, .characteristics = 0},
-                  audioDirLen);
-        nextDataRel += std::max(blocks, 1U);
-    }
-    writeFileEntry({.feRelLba = 3, .fileType = 4, .dataRelLba = 4, .dataLen = static_cast<uint32_t>(audioDirLen)});
-
-    return iso;
-}
-
-struct PcmSectorFormat
-{
-    uint8_t g1BitsCode{0};
-    uint8_t g1RateCode{0};
-    uint8_t chAssign{0};
-};
-
-std::vector<uint8_t> makePs1PcmSector(PcmSectorFormat fmt, std::span<const uint8_t> payload)
-{
-    std::array<uint8_t, 9> extra{};
-    extra[3] = static_cast<uint8_t>(static_cast<uint32_t>(fmt.g1BitsCode) << 4U);
-    extra[4] = static_cast<uint8_t>(static_cast<uint32_t>(fmt.g1RateCode) << 4U);
-    extra[6] = fmt.chAssign;
-
-    std::vector<uint8_t> sector(kBlockSize, 0);
-    sector[0] = 0x00;
-    sector[1] = 0x00;
-    sector[2] = 0x01;
-    sector[3] = 0xBA;
-
-    const size_t pesOff     = 14;
-    const size_t ps1HdrLen  = 4U + extra.size();
-    const size_t pesPayload = 3U + ps1HdrLen + payload.size();
-    sector[pesOff + 0]      = 0x00;
-    sector[pesOff + 1]      = 0x00;
-    sector[pesOff + 2]      = 0x01;
-    sector[pesOff + 3]      = 0xBD;
-    writeBe16(sector, pesOff + 4, static_cast<uint16_t>(pesPayload));
-    sector[pesOff + 6] = 0x80;
-    sector[pesOff + 8] = 0x00;
-
-    const size_t ps1Off = pesOff + 9;
-    sector[ps1Off + 0]  = 0xA0;
-    sector[ps1Off + 3]  = static_cast<uint8_t>(extra.size());
-    std::memcpy(sector.data() + ps1Off + 4, extra.data(), extra.size());
-    std::memcpy(sector.data() + ps1Off + ps1HdrLen, payload.data(), payload.size());
-    return sector;
-}
-
-std::vector<uint8_t> makePs1MlpSector(std::span<const uint8_t> payload)
-{
-    std::array<uint8_t, 5> extra{};
-    std::vector<uint8_t> sector(kBlockSize, 0);
-    sector[0] = 0x00;
-    sector[1] = 0x00;
-    sector[2] = 0x01;
-    sector[3] = 0xBA;
-
-    const size_t pesOff     = 14;
-    const size_t ps1HdrLen  = 4U + extra.size();
-    const size_t pesPayload = 3U + ps1HdrLen + payload.size();
-    sector[pesOff + 0]      = 0x00;
-    sector[pesOff + 1]      = 0x00;
-    sector[pesOff + 2]      = 0x01;
-    sector[pesOff + 3]      = 0xBD;
-    writeBe16(sector, pesOff + 4, static_cast<uint16_t>(pesPayload));
-    sector[pesOff + 6] = 0x80;
-    sector[pesOff + 8] = 0x00;
-
-    const size_t ps1Off = pesOff + 9;
-    sector[ps1Off + 0]  = 0xA1;
-    sector[ps1Off + 3]  = static_cast<uint8_t>(extra.size());
-    std::memcpy(sector.data() + ps1Off + 4, extra.data(), extra.size());
-    std::memcpy(sector.data() + ps1Off + ps1HdrLen, payload.data(), payload.size());
-    return sector;
-}
-
-std::vector<uint8_t> makeSimpleAmgi(uint8_t audioTitlesets)
-{
-    std::vector<uint8_t> buf(kBlockSize, 0);
-    std::memcpy(buf.data(), "DVDAUDIO-AMG", 12);
-    buf[0x3F] = audioTitlesets;
-    return buf;
-}
-
-struct TrackSpec
-{
-    uint8_t dm{0xFF};
-    uint32_t pts{900000};
-    uint32_t first{0};
-    uint32_t last{0};
-};
-
-std::vector<uint8_t> makeSimpleAtsi(uint32_t aobsLastSector, const std::vector<TrackSpec>& tracks)
-{
-    std::vector<uint8_t> buf(0x1000, 0);
-    std::memcpy(buf.data(), "DVDAUDIO-ATS", 12);
-    writeBe32(buf, 0x00C, aobsLastSector + 4U);
-    writeBe32(buf, 0x01C, 1U); // 2*(1+1) = 4
-    writeBe32(buf, 0x0C0, 0U); // audio titleset
-
-    // Matrix 0: simple stereo pass-through
-    const size_t m0 = 0x180;
-    buf[m0 + 2]     = 0; // ch0 L = 1.0
-    buf[m0 + 3]     = 255;
-    buf[m0 + 4]     = 255;
-    buf[m0 + 5]     = 0; // ch1 R = 1.0
-
-    const size_t pgcit = 0x0800;
-    writeBe16(buf, pgcit + 0, 1);
-    writeBe32(buf, pgcit + 4, 0x7FF);
-    buf[pgcit + 8] = 1;
-    writeBe32(buf, pgcit + 12, 16);
-
-    const size_t titleOff     = pgcit + 16;
-    const auto sectorTableRel = static_cast<uint16_t>(16U + (tracks.size() * 20U));
-    buf[titleOff + 2]         = static_cast<uint8_t>(tracks.size());
-    buf[titleOff + 3]         = static_cast<uint8_t>(tracks.size());
-    writeBe16(buf, titleOff + 12, sectorTableRel);
-
-    for(size_t i = 0; i < tracks.size(); ++i) {
-        const size_t tsOff = titleOff + 16U + (i * 20U);
-        buf[tsOff + 1]     = tracks[i].dm;
-        buf[tsOff + 4]     = static_cast<uint8_t>(i + 1U);
-        writeBe32(buf, tsOff + 10, tracks[i].pts);
-
-        const size_t spOff = titleOff + sectorTableRel + (i * 12U);
-        writeBe32(buf, spOff + 4, tracks[i].first);
-        writeBe32(buf, spOff + 8, tracks[i].last);
-    }
-    return buf;
-}
 
 class MockMetabase final : public MetabaseHook
 {
@@ -326,31 +49,6 @@ public:
 
 private:
     std::unordered_map<uint32_t, std::string> m_titles;
-};
-
-class InMemoryFs final : public DvdaFileSystem
-{
-public:
-    void add(std::string_view name, std::vector<uint8_t> data)
-    {
-        m_files[toUpperAscii(name)] = std::move(data);
-    }
-
-    [[nodiscard]] std::unique_ptr<RandomAccessStream> openFile(std::string_view relativePath) const override
-    {
-        if(const auto it = m_files.find(toUpperAscii(relativePath)); it != m_files.end()) {
-            return std::make_unique<MemoryStream>(it->second);
-        }
-        return nullptr;
-    }
-
-    [[nodiscard]] bool fileExists(std::string_view relativePath) const override
-    {
-        return m_files.contains(toUpperAscii(relativePath));
-    }
-
-private:
-    std::unordered_map<std::string, std::vector<uint8_t>> m_files;
 };
 
 bool generateMlpBytes(std::vector<uint8_t>& outMlp)
@@ -709,6 +407,31 @@ TEST(DiscParityTest, StandaloneNeverFiltersNativeAndResyncPreservesOffsetZeroSyn
     while(damagedDisc.readPcm(damagedPcm, damagedFmt) == ReadPcmStatus::Data) { }
     // Must decode at least the entire second full MLP stream (proving offset-0 major sync was NOT skipped)
     EXPECT_GE(damagedPcm.size(), refPcm.size());
+
+    // False sync patterns (> kMaxResyncAttempts = 128) with invalid CRC-16 embedded mid-stream must be skipped
+    // via CRC-16 validation rather than exhausting the resync budget and truncating the track.
+    std::vector<uint8_t> manyFalseSyncs(mlpBytes.begin(), mlpBytes.begin() + static_cast<std::ptrdiff_t>(*secondSync));
+    std::array<uint8_t, 32> fakeMajorSync{};
+    fakeMajorSync[1]  = 0x10; // 16 16-bit words = 32 bytes
+    fakeMajorSync[4]  = 0xF8;
+    fakeMajorSync[5]  = 0x72;
+    fakeMajorSync[6]  = 0x6F;
+    fakeMajorSync[7]  = 0xBB; // fake MLP major sync with invalid CRC-16
+    fakeMajorSync[8]  = 0x20;
+    fakeMajorSync[11] = 0x01;
+    fakeMajorSync[31] = 0xFF;
+    for(int i = 0; i < 150; ++i) {
+        manyFalseSyncs.insert(manyFalseSyncs.end(), fakeMajorSync.begin(), fakeMajorSync.end());
+    }
+    manyFalseSyncs.insert(manyFalseSyncs.end(), mlpBytes.begin(), mlpBytes.end());
+
+    DvdaDisc falseSyncDisc;
+    ASSERT_TRUE(falseSyncDisc.openStandaloneMlp(std::make_shared<MemoryStream>(manyFalseSyncs), MediaType::Mlp));
+    ASSERT_TRUE(falseSyncDisc.startTrack(0));
+    std::vector<uint8_t> falseSyncPcm;
+    PcmFormat falseSyncFmt;
+    while(falseSyncDisc.readPcm(falseSyncPcm, falseSyncFmt) == ReadPcmStatus::Data) { }
+    EXPECT_GE(falseSyncPcm.size(), refPcm.size());
 }
 
 } // namespace

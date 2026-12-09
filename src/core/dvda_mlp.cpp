@@ -367,6 +367,31 @@ std::optional<size_t> findMajorSyncOffset(std::span<const uint8_t> data, size_t 
     return std::nullopt;
 }
 
+namespace {
+
+std::optional<std::pair<size_t, MlpMajorSyncHeader>> findValidatedMajorSync(std::span<const uint8_t> data,
+                                                                            size_t startOffset) noexcept
+{
+    size_t searchPos = startOffset;
+    while(const auto syncOff = findMajorSyncOffset(data, searchPos)) {
+        if(auto hdr = parseMajorSyncHeader(data.subspan(*syncOff + 4U))) {
+            return std::pair<size_t, MlpMajorSyncHeader>{*syncOff, *hdr};
+        }
+        searchPos = *syncOff + 1U;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<size_t> findValidatedMajorSyncOffset(std::span<const uint8_t> data, size_t startOffset) noexcept
+{
+    if(const auto found = findValidatedMajorSync(data, startOffset)) {
+        return found->first;
+    }
+    return std::nullopt;
+}
+
 uint16_t computeMlpChecksum16(std::span<const uint8_t> data) noexcept
 {
     if(data.size() < 2U) {
@@ -603,35 +628,32 @@ MlpDecoder& MlpDecoder::operator=(MlpDecoder&&) noexcept = default;
 
 std::optional<StreamInfo> MlpDecoder::probe(std::span<const uint8_t> data) noexcept
 {
-    size_t searchPos = 0;
-    while(const auto syncOff = findMajorSyncOffset(data, searchPos)) {
-        const auto hdr = parseMajorSyncHeader(data.subspan(*syncOff + 4U));
-        if(hdr) {
-            StreamInfo info;
-            info.streamId            = StreamId::Mlp;
-            info.mlpStreamType       = hdr->streamType;
-            info.channelArrangement  = hdr->channelArrangement;
-            info.group1Channels      = hdr->group1Channels;
-            info.group1Bits          = hdr->group1Bits;
-            info.group1SampleRate    = hdr->group1SampleRate;
-            info.group2Channels      = hdr->group2Channels;
-            info.group2Bits          = hdr->group2Bits;
-            info.group2SampleRate    = hdr->group2SampleRate;
-            const uint8_t effG2Bits  = (info.group2Bits > 0U) ? info.group2Bits : info.group1Bits;
-            const uint32_t effG2Rate = (info.group2SampleRate > 0U) ? info.group2SampleRate : info.group1SampleRate;
-            info.bitrate       = (static_cast<uint64_t>(info.group1Channels) * info.group1Bits * info.group1SampleRate)
-                               + (static_cast<uint64_t>(info.group2Channels) * effG2Bits * effG2Rate);
-            info.peakBitrate   = hdr->peakBitrate;
-            info.syncOffset    = static_cast<uint32_t>(*syncOff);
-            info.numSubstreams = hdr->numSubstreams;
-            info.canDownmix    = hdr->canDownmix;
-            info.isVbr         = hdr->isVbr;
-            info.isAtmos       = hdr->isAtmos;
-            return info;
-        }
-        searchPos = *syncOff + 1U;
+    const auto found = findValidatedMajorSync(data, 0);
+    if(!found) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    const auto& [syncOff, hdr] = *found;
+    StreamInfo info;
+    info.streamId            = StreamId::Mlp;
+    info.mlpStreamType       = hdr.streamType;
+    info.channelArrangement  = hdr.channelArrangement;
+    info.group1Channels      = hdr.group1Channels;
+    info.group1Bits          = hdr.group1Bits;
+    info.group1SampleRate    = hdr.group1SampleRate;
+    info.group2Channels      = hdr.group2Channels;
+    info.group2Bits          = hdr.group2Bits;
+    info.group2SampleRate    = hdr.group2SampleRate;
+    const uint8_t effG2Bits  = (info.group2Bits > 0U) ? info.group2Bits : info.group1Bits;
+    const uint32_t effG2Rate = (info.group2SampleRate > 0U) ? info.group2SampleRate : info.group1SampleRate;
+    info.bitrate             = (static_cast<uint64_t>(info.group1Channels) * info.group1Bits * info.group1SampleRate)
+                             + (static_cast<uint64_t>(info.group2Channels) * effG2Bits * effG2Rate);
+    info.peakBitrate         = hdr.peakBitrate;
+    info.syncOffset          = static_cast<uint32_t>(syncOff);
+    info.numSubstreams       = hdr.numSubstreams;
+    info.canDownmix          = hdr.canDownmix;
+    info.isVbr               = hdr.isVbr;
+    info.isAtmos             = hdr.isAtmos;
+    return info;
 }
 
 bool MlpDecoder::init(const StreamInfo& info, bool downmix)

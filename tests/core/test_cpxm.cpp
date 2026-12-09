@@ -233,7 +233,7 @@ void encryptCprmSector(std::span<uint8_t, kDvdBlockSize> sector, uint64_t vrKt, 
 class MockOpticalOps final : public OpticalDeviceOps
 {
 public:
-    bool opticalBacking{false};
+    bool opticalBacking{true};
     ResolvedDevice resolved{.ok = true, .isStandaloneIso = false, .devicePath = "/dev/sr0"};
     int openErrNo{0};
     int copyrightErrNo{0};
@@ -887,6 +887,64 @@ TEST(CpxmDecisionPathTest, StandaloneIsoAndNonOpticalIoctlsReturnUnprotected)
         EXPECT_FALSE(res.isOpticalDisc);
         EXPECT_EQ(ops.openCount, 1);
         EXPECT_EQ(ops.closeCount, 1);
+    }
+
+    {
+        MockOpticalOps ops;
+        ops.opticalBacking = false;
+        ops.resolved       = ResolvedDevice{.ok = true, .isStandaloneIso = false, .devicePath = "/dev/nvme0n1p2"};
+        ops.openErrNo      = EACCES;
+
+        const auto cleanSec
+            = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x00U, .scramblingBits = 0x00U});
+        CpxmContext ctx;
+        const auto res
+            = ctx.init("/home/user/ripped_album/AUDIO_TS/AUDIO_TS.IFO", &fs, [cleanSec] { return cleanSec; }, &ops);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.protection, ProtectionType::Unprotected);
+        EXPECT_FALSE(res.isOpticalDisc);
+        EXPECT_EQ(ops.resolveCount, 0);
+        EXPECT_EQ(ops.openCount, 0);
+
+        const auto scrambledSec
+            = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x00U, .scramblingBits = 0x30U});
+        const auto encRes = ctx.init(
+            "/home/user/ripped_album/AUDIO_TS/AUDIO_TS.IFO", &fs, [scrambledSec] { return scrambledSec; }, &ops);
+        EXPECT_FALSE(encRes.ok);
+        EXPECT_FALSE(encRes.isOpticalDisc);
+        EXPECT_EQ(ops.resolveCount, 0);
+        EXPECT_EQ(ops.openCount, 0);
+        EXPECT_NE(encRes.errorMessage.find("physical optical block device"), std::string::npos);
+        EXPECT_EQ(encRes.errorMessage.find("'optical' group"), std::string::npos);
+        EXPECT_EQ(encRes.errorMessage.find("/dev/nvme0n1p2"), std::string::npos);
+    }
+
+    // Real LinuxOpticalDeviceOps against an actual local temp file (non-optical st_dev) with leftover DVDAUDIO.MKB.
+    {
+        const auto tmpFile = std::filesystem::temp_directory_path()
+                           / ("dvda_cpxm_real_non_optical_" + std::to_string(::getpid()) + ".ifo");
+        {
+            std::ofstream out(tmpFile, std::ios::binary);
+            out << "DVDAUDIO-AMG";
+        }
+        const auto cleanSec
+            = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x00U, .scramblingBits = 0x00U});
+        CpxmContext ctx;
+        const auto cleanRes = ctx.init(tmpFile, &fs, [cleanSec] { return cleanSec; }, nullptr);
+        EXPECT_TRUE(cleanRes.ok);
+        EXPECT_EQ(cleanRes.protection, ProtectionType::Unprotected);
+        EXPECT_FALSE(cleanRes.isOpticalDisc);
+
+        const auto scrambledSec
+            = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x00U, .scramblingBits = 0x30U});
+        const auto encRes = ctx.init(tmpFile, &fs, [scrambledSec] { return scrambledSec; }, nullptr);
+        EXPECT_FALSE(encRes.ok);
+        EXPECT_FALSE(encRes.isOpticalDisc);
+        EXPECT_NE(encRes.errorMessage.find("physical optical block device"), std::string::npos);
+        EXPECT_EQ(encRes.errorMessage.find("'optical' group"), std::string::npos);
+
+        std::error_code ec;
+        std::filesystem::remove(tmpFile, ec);
     }
 
     {

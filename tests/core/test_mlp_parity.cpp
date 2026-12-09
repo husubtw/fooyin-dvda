@@ -524,6 +524,17 @@ TEST(MlpHardeningTest, ProbeSkipsFalseSyncCrcInstantVbrBitrateAndMidLoopFormatCh
     EXPECT_EQ(probed->syncOffset, 48U);
     EXPECT_EQ(probed->group1Bits, 16U);
 
+    // findValidatedMajorSyncOffset must reject the bad-CRC sync at offset 0 and locate the real sync at offset 48.
+    EXPECT_EQ(findMajorSyncOffset(withFalseSync, 0), std::optional<size_t>{0U});
+    EXPECT_EQ(findValidatedMajorSyncOffset(withFalseSync, 0), std::optional<size_t>{48U});
+    EXPECT_FALSE(findValidatedMajorSyncOffset(std::span<const uint8_t>(withFalseSync.data(), 48U), 0).has_value());
+
+    // Simulate track tail lookahead: non-sync tail bytes + mid-tail false sync (bad CRC) + next track's real sync.
+    std::vector<uint8_t> tailWithFalseSync(16, 0xA5);
+    tailWithFalseSync.insert(tailWithFalseSync.end(), withFalseSync.begin(), withFalseSync.end());
+    EXPECT_EQ(findMajorSyncOffset(tailWithFalseSync, 0), std::optional<size_t>{16U});
+    EXPECT_EQ(findValidatedMajorSyncOffset(tailWithFalseSync, 0), std::optional<size_t>{64U});
+
     // 2. C4: Rolling 256-frame instant VBR bitrate is tracked during decode.
     MlpDecoder dec;
     ASSERT_TRUE(dec.init(*probed, false));

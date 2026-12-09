@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FOOYIN_SDK_VERSION: 0.16.0
+  FOOYIN_SDK_URL: https://github.com/fooyin/fooyin/releases/download/v0.16.0/fooyin-sdk-0.16.0-linux-x64-qt6.4.tar.xz
+  FOOYIN_SDK_SHA256: 4387040034e5dfb99c2bb3b91673b63974a27cf9f9011992da39b6d619fa32e0
+
+jobs:
+  ubuntu-24-04:
+    name: Ubuntu 24.04 (fooyin 0.16.0 SDK + Bundle)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --yes --no-install-recommends \
+            ca-certificates \
+            cmake \
+            curl \
+            ffmpeg \
+            g++ \
+            libarchive13t64 \
+            libavcodec-dev \
+            libavutil-dev \
+            libdvdread-dev \
+            libgtest-dev \
+            libicu74 \
+            libpugixml-dev \
+            libqcoro6core0t64 \
+            libqcoro6network0t64 \
+            libqt6sql6-sqlite \
+            libqt6svg6 \
+            libtag1v5 \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            unzip \
+            xz-utils \
+            zlib1g
+
+      - name: Download and verify fooyin SDK
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fooyin-sdk"
+          curl -fsSL "${FOOYIN_SDK_URL}" -o "${RUNNER_TEMP}/fooyin-sdk.tar.xz"
+          echo "${FOOYIN_SDK_SHA256}  ${RUNNER_TEMP}/fooyin-sdk.tar.xz" | sha256sum -c -
+          tar -xJf "${RUNNER_TEMP}/fooyin-sdk.tar.xz" -C "${RUNNER_TEMP}/fooyin-sdk" --strip-components=1
+
+      - name: Configure and build (Release + Tests)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/fooyin-sdk" \
+            -DDVDA_BUILD_TESTS=ON
+          cmake --build build
+
+      - name: Run unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check libdvda_core.a symbol hygiene
+        run: |
+          FORBIDDEN_SYMS="$(
+            { nm -u build/libdvda_core.a; nm -u -C build/libdvda_core.a; } \
+            | grep -E '([Ff][Oo][Oo][Yy][Ii][Nn]|[Qq][Ss][Tt][Rr][Ii][Nn][Gg]|\bQt[A-Za-z0-9_]*::|\bqt_|QObject|QByteArray|QVariant|QIODevice|QCoreApplication|QWidget|QMetaObject)' \
+            || true
+          )"
+          if [[ -n "${FORBIDDEN_SYMS}" ]]; then
+            printf '%s\n' "${FORBIDDEN_SYMS}" >&2
+            exit 1
+          fi
+
+      - name: Check plugin linkage (ldd -r)
+        run: |
+          LDD_OUT="$(ldd -r build/fyplugin_dvda.so 2>&1)" || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if printf '%s\n' "${LDD_OUT}" | grep -Eq 'not found|undefined symbol'; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
+
+      - name: Build and verify .fyplugin bundle
+        run: |
+          cmake -S . -B build-bundle -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/fooyin-sdk" \
+            -DDVDA_BUILD_BUNDLE=ON \
+            -DDVDA_BUILD_TESTS=OFF
+          cmake --build build-bundle --target package_plugin
+          BUNDLE_LIST="$(unzip -l build-bundle/dvda-linux-x64.fyplugin)"
+          printf '%s\n' "${BUNDLE_LIST}"
+          printf '%s\n' "${BUNDLE_LIST}" | grep -q 'linux-x64/fyplugin_dvda.so'
+          printf '%s\n' "${BUNDLE_LIST}" | grep -q 'licenses/LICENSE'
+          LDD_OUT="$(LD_LIBRARY_PATH="${RUNNER_TEMP}/fooyin-sdk/lib/fooyin" ldd -r build-bundle/fyplugin_dvda.so 2>&1)" \
+            || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if printf '%s\n' "${LDD_OUT}" | grep -Eq 'not found|undefined symbol'; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
+
+  archlinux:
+    name: Arch Linux (Full verify.sh)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --cap-add=SYS_PTRACE
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            clang \
+            cmake \
+            ffmpeg \
+            fooyin \
+            git \
+            gtest \
+            libdvdread \
+            ninja \
+            pkgconf \
+            pugixml \
+            python \
+            qt6-base
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run full verification suite
+        run: ./scripts/verify.sh
+
+  fedora-45:
+    name: Fedora 45 (Build + Core/Plugin/GUI Tests)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf -y install \
+            binutils \
+            clang \
+            cmake \
+            fooyin-devel \
+            gcc-c++ \
+            git \
+            gtest-devel \
+            libavcodec-free-devel \
+            libavutil-free-devel \
+            libdvdread-devel \
+            ninja-build \
+            pkgconf-pkg-config \
+            pugixml-devel \
+            qt6-qtbase-devel
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure and build Release
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+
+      - name: Check plugin linkage (ldd -r)
+        run: |
+          LDD_OUT="$(ldd -r build-release/fyplugin_dvda.so 2>&1)" || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
+          if printf '%s\n' "${LDD_OUT}" | grep -Eq 'not found|undefined symbol'; then
+            printf '%s\n' "${LDD_OUT}" >&2
+            exit 1
+          fi
+
+      - name: Build and test Dev (excluding ffmpeg MLP-encoder CLI tests)
+        run: |
+          cmake --preset dev
+          cmake --build --preset dev
+          FORBIDDEN_SYMS="$(
+            { nm -u build/libdvda_core.a; nm -u -C build/libdvda_core.a; } \
+            | grep -E '([Ff][Oo][Oo][Yy][Ii][Nn]|[Qq][Ss][Tt][Rr][Ii][Nn][Gg]|\bQt[A-Za-z0-9_]*::|\bqt_|QObject|QByteArray|QVariant|QIODevice|QCoreApplication|QWidget|QMetaObject)' \
+            || true
+          )"
+          if [[ -n "${FORBIDDEN_SYMS}" ]]; then
+            printf '%s\n' "${FORBIDDEN_SYMS}" >&2
+            exit 1
+          fi
+          ctest --preset dev --output-on-failure \
+            -E 'MlpParityTest|MlpHardeningTest|TailLookaheadMultiBlockAndMidStreamResync|StandaloneNeverFiltersNativeAndResyncPreservesOffsetZeroSync|StandaloneMlpAndThdReadDecodeAndRejectWrites'

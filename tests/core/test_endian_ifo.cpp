@@ -1,6 +1,7 @@
 #include "core/dvda_ifo.h"
 #include "core/dvda_media.h"
 #include "core/endian.h"
+#include "test_dvda_fixtures.h"
 
 #include <gtest/gtest.h>
 
@@ -19,22 +20,9 @@
 namespace {
 
 using namespace dvda;
+using namespace dvda::test;
 
 constexpr size_t kBlockSize = kDvdBlockSize;
-
-void writeBe16(std::vector<uint8_t>& buf, size_t off, uint16_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((static_cast<uint32_t>(v) >> 8U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-void writeBe32(std::vector<uint8_t>& buf, size_t off, uint32_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-    buf[off + 2] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-    buf[off + 3] = static_cast<uint8_t>(v & 0xFFU);
-}
 
 class MemoryFileSystem final : public DvdaFileSystem
 {

@@ -4,10 +4,15 @@
 #include <utils/fypaths.h>
 #include <utils/settings/settingsmanager.h>
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
+#include <QStandardPaths>
 
 #include <algorithm>
 #include <filesystem>
+
+using namespace Qt::StringLiterals;
 
 namespace {
 QLoggingCategory& dvdaLoggingCategory()
@@ -21,14 +26,23 @@ bool envDebugLoggingEnabled()
     static const bool enabled = dvdaLoggingCategory().isDebugEnabled();
     return enabled;
 }
+
+QString defaultCentralMetabaseDir()
+{
+    const QString base = Fooyin::Utils::isPortable()
+                           ? (QCoreApplication::applicationDirPath() + u"/data"_s)
+                           : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if(base.isEmpty()) {
+        return {};
+    }
+    return QDir::cleanPath(base + QDir::separator() + u"dvda_metabase"_s);
+}
 } // namespace
 
 const QLoggingCategory& DVDA()
 {
     return dvdaLoggingCategory();
 }
-
-using namespace Qt::StringLiterals;
 
 namespace Fooyin::Dvda {
 void applyTraceSetting(bool enabled)
@@ -108,7 +122,7 @@ QStringList supportedExtensions()
     }
 
     const QString metabaseDir
-        = centralMetabaseDirOverride.isEmpty() ? Utils::sharePath(u"dvda_metabase"_s) : centralMetabaseDirOverride;
+        = centralMetabaseDirOverride.isEmpty() ? defaultCentralMetabaseDir() : centralMetabaseDirOverride;
     if(!metabaseDir.isEmpty()) {
         opts.centralMetabaseDir = std::filesystem::path(QFile::encodeName(metabaseDir).toStdString());
     }

@@ -23,19 +23,6 @@ constexpr size_t kAtsTitleHeaderSize   = 16;
 constexpr size_t kAtsTrackTsSize       = 20;
 constexpr size_t kAtsTrackSectorSize   = 12;
 
-std::optional<std::vector<uint8_t>> readWholeStream(RandomAccessStream& stream, size_t maxBytes)
-{
-    const uint64_t sz = stream.size();
-    if(sz == 0U || sz > maxBytes) {
-        return std::nullopt;
-    }
-    std::vector<uint8_t> buf(static_cast<size_t>(sz));
-    if(stream.readExactAt(0, buf) != buf.size()) {
-        return std::nullopt;
-    }
-    return buf;
-}
-
 struct TitleIndexEntry
 {
     uint8_t titleNr{0};
@@ -139,21 +126,15 @@ bool DvdaTitleset::open(const DvdaFileSystem& fs, uint8_t titlesetNumber)
     std::snprintf(ifoName.data(), ifoName.size(), "ATS_%02u_0.IFO", static_cast<unsigned>(titlesetNumber));
     std::snprintf(bupName.data(), bupName.size(), "ATS_%02u_0.BUP", static_cast<unsigned>(titlesetNumber));
 
-    for(const char* candidate : {ifoName.data(), bupName.data()}) {
-        auto stream = fs.openFile(candidate);
-        if(!stream) {
-            continue;
-        }
-        const auto bytes = readWholeStream(*stream, kMaxIfoReadSize);
-        if(!bytes) {
-            continue;
-        }
-        if(parseAtsi(*bytes, fs)) {
+    const auto tryOpen = [&](const char* candidate) {
+        const auto bytes = fs.readFileBounded(candidate, kMaxIfoReadSize);
+        if(bytes && parseAtsi(*bytes, fs)) {
             m_isOpen = true;
             return true;
         }
-    }
-    return false;
+        return false;
+    };
+    return tryOpen(ifoName.data()) || tryOpen(bupName.data());
 }
 
 void DvdaTitleset::mapAobs(const DvdaFileSystem& fs)
@@ -196,6 +177,9 @@ bool DvdaTitleset::parsePgcit(std::span<const uint8_t> pgcitBuf)
                                   ? static_cast<uint64_t>(pgcitBuf.size())
                                   : std::min<uint64_t>(pgcitBuf.size(), static_cast<uint64_t>(lastByte) + 1ULL);
     const auto pgcitSlice     = pgcitBuf.first(static_cast<size_t>(endLimit));
+    if(!hasBytes(pgcitSlice, kAudioPgcitHeaderSize, static_cast<size_t>(nrOfTitles) * kAtsTitleIdxSize)) {
+        return false;
+    }
 
     std::vector<IfoTitle> parsedTitles;
     parsedTitles.reserve(nrOfTitles);
@@ -313,11 +297,7 @@ bool DvdaZone::open(const DvdaFileSystem& fs)
 
     std::optional<std::vector<uint8_t>> amgiData;
     for(const char* candidate : {"AUDIO_TS.IFO", "AUDIO_TS.BUP"}) {
-        auto stream = fs.openFile(candidate);
-        if(!stream) {
-            continue;
-        }
-        auto bytes = readWholeStream(*stream, kMaxIfoReadSize);
+        auto bytes = fs.readFileBounded(candidate, kMaxIfoReadSize);
         if(bytes && bytes->size() >= kAmgiMinSize && matchesAscii(*bytes, 0, "DVDAUDIO-AMG")) {
             amgiData = std::move(bytes);
             break;

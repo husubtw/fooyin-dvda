@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,6 +26,7 @@ public:
     virtual size_t read(std::span<uint8_t> buffer) = 0;
 
     size_t readExactAt(uint64_t offset, std::span<uint8_t> buffer);
+    [[nodiscard]] std::optional<std::vector<uint8_t>> readAllBounded(size_t maxBytes);
 };
 
 class FileStream final : public RandomAccessStream
@@ -109,6 +111,9 @@ public:
     {
         return {};
     }
+
+    [[nodiscard]] std::optional<std::vector<uint8_t>> readFileBounded(std::string_view relativePath,
+                                                                      size_t maxBytes) const;
 };
 
 class DirectoryFileSystem final : public DvdaFileSystem

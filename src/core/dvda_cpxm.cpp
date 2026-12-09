@@ -421,24 +421,6 @@ std::optional<std::string> readWholeTextFile(const std::filesystem::path& filePa
     return oss.str();
 }
 
-std::optional<std::vector<uint8_t>> readFsFileBounded(const DvdaFileSystem& fs, std::string_view relPath,
-                                                      size_t maxBytes)
-{
-    auto stream = fs.openFile(relPath);
-    if(!stream) {
-        return std::nullopt;
-    }
-    const uint64_t fileSize = stream->size();
-    if(fileSize == 0U || fileSize > maxBytes) {
-        return std::nullopt;
-    }
-    std::vector<uint8_t> data(static_cast<size_t>(fileSize));
-    if(stream->readExactAt(0, data) != data.size()) {
-        return std::nullopt;
-    }
-    return data;
-}
-
 std::optional<std::array<uint8_t, kVrMangrMinBytes>> readFsVrMangrHeader(const DvdaFileSystem& fs)
 {
     auto stream = fs.openFile("/DVD_RTAV/VR_MANGR.IFO");
@@ -525,6 +507,9 @@ public:
             return {};
         }
         if(S_ISBLK(st.st_mode)) {
+            if(major(st.st_rdev) != kSrMajorNum) {
+                return {};
+            }
             return ResolvedDevice{.ok = true, .isStandaloneIso = false, .devicePath = sourcePath.string()};
         }
         if(S_ISREG(st.st_mode) && toLowerAscii(sourcePath.extension().string()) == ".iso") {
@@ -533,6 +518,9 @@ public:
 
         const unsigned int maj = major(st.st_dev);
         const unsigned int min = minor(st.st_dev);
+        if(maj != kSrMajorNum) {
+            return {};
+        }
 
         // 1. Primary: /sys/dev/block/<major>:<minor>/uevent -> DEVNAME=<name> -> /dev/<name>
         const std::string ueventPath = "/sys/dev/block/" + std::to_string(maj) + ":" + std::to_string(min) + "/uevent";
@@ -953,7 +941,7 @@ CppmMkbResolveResult resolveCppmMediaKeyFromFs(const DvdaFileSystem& fs)
     std::string lastError = "Failed to read /AUDIO_TS/DVDAUDIO.MKB (or .BUP) for CPPM";
 
     for(const std::string_view relPath : {"/AUDIO_TS/DVDAUDIO.MKB", "/AUDIO_TS/DVDAUDIO.BUP"}) {
-        const auto mkbFileBytes = readFsFileBounded(fs, relPath, maxRead);
+        const auto mkbFileBytes = fs.readFileBounded(relPath, maxRead);
         if(!mkbFileBytes) {
             continue;
         }
@@ -1647,7 +1635,18 @@ CpxmInitResult CpxmContext::init(const std::filesystem::path& sourcePath, const 
         return makeUnprotectedResult(opticalBacking);
     }
 
-    // 2. Resolve backing block device (zero subprocesses).
+    // 2. Non-optical filesystems (e.g., ripped AUDIO_TS folders on SSD/HDD containing leftover DVDAUDIO.MKB)
+    // must never probe or open host disk partitions like /dev/nvme0n1p2.
+    if(!opticalBacking) {
+        if(probeFirstSectorScrambled(firstAobReader)) {
+            return makeInitError(
+                false,
+                "Encrypted DVD-Audio content requires a physical optical block device for CPPM/CPRM authentication");
+        }
+        return makeUnprotectedResult(false);
+    }
+
+    // 3. Resolve backing block device (zero subprocesses).
     const ResolvedDevice resolved = devOps.resolveBlockDevice(sourcePath);
     if(resolved.isStandaloneIso) {
         return makeUnprotectedResult(false);
@@ -1662,7 +1661,7 @@ CpxmInitResult CpxmContext::init(const std::filesystem::path& sourcePath, const 
         return makeUnprotectedResult(opticalBacking);
     }
 
-    // 3. Open block device via RAII ScopedOpticalFd.
+    // 4. Open block device via RAII ScopedOpticalFd.
     const OpticalOpenResult openRes = devOps.openDevice(resolved.devicePath);
     if(openRes.fd < 0) {
         if(probeFirstSectorScrambled(firstAobReader)) {
@@ -1679,7 +1678,7 @@ CpxmInitResult CpxmContext::init(const std::filesystem::path& sourcePath, const 
 
     const ScopedOpticalFd scopedFd(devOps, openRes.fd);
 
-    // 4. Query DVD copyright status via DVD_READ_STRUCT.
+    // 5. Query DVD copyright status via DVD_READ_STRUCT.
     CopyrightStatus copyright{};
     const int cpErr = devOps.readCopyright(scopedFd.get(), copyright);
     if(cpErr == ENOTTY || cpErr == EINVAL) {

@@ -20,6 +20,7 @@ extern "C"
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <utility>
@@ -194,23 +195,6 @@ std::optional<std::string> formatReplayGainPeak(double peak)
     return std::string(buf.data(), static_cast<size_t>(ptr - buf.data()));
 }
 
-std::optional<std::vector<uint8_t>> readAllStreamBytes(const DvdaFileSystem& fs, std::string_view relativePath)
-{
-    auto stream = fs.openFile(relativePath);
-    if(!stream) {
-        return std::nullopt;
-    }
-    const uint64_t len = stream->size();
-    if(len == 0ULL || len > kMaxHashFileBytes) {
-        return std::nullopt;
-    }
-    std::vector<uint8_t> data(static_cast<size_t>(len));
-    if(stream->readExactAt(0, data) != data.size()) {
-        return std::nullopt;
-    }
-    return data;
-}
-
 std::optional<std::vector<uint8_t>> readFileBytes(const std::filesystem::path& path)
 {
     std::error_code ec;
@@ -279,6 +263,32 @@ struct TempFileGuard
     }
 };
 
+mode_t resolveTargetFileMode(const std::filesystem::path& targetPath)
+{
+    struct stat st{};
+    if(::stat(targetPath.c_str(), &st) == 0) {
+        return static_cast<mode_t>(st.st_mode & 0777U);
+    }
+
+    unsigned int procUmask = 0022U;
+    if(std::ifstream status("/proc/self/status"); status.is_open()) {
+        std::string line;
+        while(std::getline(status, line)) {
+            constexpr std::string_view kPrefix = "Umask:";
+            if(line.starts_with(kPrefix)) {
+                const std::string_view val = trimAsciiWhitespace(std::string_view(line).substr(kPrefix.size()));
+                unsigned int parsed        = 0;
+                const auto [ptr, ec]       = std::from_chars(val.data(), val.data() + val.size(), parsed, 8);
+                if(ec == std::errc{} && ptr == val.data() + val.size()) {
+                    procUmask = parsed & 0777U;
+                }
+                break;
+            }
+        }
+    }
+    return static_cast<mode_t>(0644U & ~procUmask);
+}
+
 bool atomicWriteFile(const std::filesystem::path& targetPath, std::span<const uint8_t> bytes)
 {
     if(targetPath.empty()) {
@@ -312,6 +322,7 @@ bool atomicWriteFile(const std::filesystem::path& targetPath, std::span<const ui
     if(!writeAllFd(guard.fd, bytes)) {
         return false;
     }
+    static_cast<void>(::fchmod(guard.fd, resolveTargetFileMode(targetPath)));
     if(!fsyncFd(guard.fd)) {
         return false;
     }
@@ -683,6 +694,15 @@ struct DvdaMetabase::Impl
         return storeState == StoreState::Valid;
     }
 
+    void rollbackUncommittedLocked()
+    {
+        const StoreState prevState = storeState;
+        if(!reloadFromDiskLocked()) {
+            storeState = prevState;
+            dirty      = false;
+        }
+    }
+
     bool commitLocked()
     {
         if(!open || storeState != StoreState::Valid || xmlPath.empty()) {
@@ -728,10 +748,10 @@ std::string DvdaMetabase::computeMd5Hex(std::span<const uint8_t> data)
 
 std::string DvdaMetabase::computeDiscStoreId(const DvdaFileSystem& fs)
 {
-    if(const auto ifoBytes = readAllStreamBytes(fs, "AUDIO_TS.IFO")) {
+    if(const auto ifoBytes = fs.readFileBounded("AUDIO_TS.IFO", kMaxHashFileBytes)) {
         return computeMd5Hex(*ifoBytes);
     }
-    if(const auto bupBytes = readAllStreamBytes(fs, "AUDIO_TS.BUP")) {
+    if(const auto bupBytes = fs.readFileBounded("AUDIO_TS.BUP", kMaxHashFileBytes)) {
         return computeMd5Hex(*bupBytes);
     }
     return {};
@@ -1083,7 +1103,8 @@ bool DvdaMetabase::writeTrack(SubsongId id, const TrackMetadata& metadata)
 
     const auto pathMutex = mutexForXmlPath(m_impl->xmlPath);
     const std::scoped_lock lock(*pathMutex);
-    if(!m_impl->dirty && !m_impl->reloadFromDiskLocked()) {
+    const bool hadPending = m_impl->dirty;
+    if(!hadPending && !m_impl->reloadFromDiskLocked()) {
         return false;
     }
     if(!setTrack(id, metadata)) {
@@ -1092,7 +1113,13 @@ bool DvdaMetabase::writeTrack(SubsongId id, const TrackMetadata& metadata)
     if(!m_impl->dirty) {
         return true;
     }
-    return m_impl->commitLocked();
+    if(!m_impl->commitLocked()) {
+        if(!hadPending) {
+            m_impl->rollbackUncommittedLocked();
+        }
+        return false;
+    }
+    return true;
 }
 
 std::optional<std::vector<uint8_t>> DvdaMetabase::readCover(AlbumArtId artId) const
@@ -1182,7 +1209,8 @@ bool DvdaMetabase::writeCovers(std::span<const CoverWrite> covers)
 
     const auto pathMutex = mutexForXmlPath(m_impl->xmlPath);
     const std::scoped_lock lock(*pathMutex);
-    if(!m_impl->dirty && !m_impl->reloadFromDiskLocked()) {
+    const bool hadPending = m_impl->dirty;
+    if(!hadPending && !m_impl->reloadFromDiskLocked()) {
         return false;
     }
 
@@ -1190,6 +1218,9 @@ bool DvdaMetabase::writeCovers(std::span<const CoverWrite> covers)
     for(const auto& entry : covers) {
         bool entryChanged = false;
         if(!setCover(entry.artId, entry.data, &entryChanged)) {
+            if(!hadPending) {
+                m_impl->rollbackUncommittedLocked();
+            }
             return false;
         }
         anyChanged = anyChanged || entryChanged;
@@ -1197,7 +1228,13 @@ bool DvdaMetabase::writeCovers(std::span<const CoverWrite> covers)
     if(!anyChanged && !m_impl->dirty) {
         return true;
     }
-    return m_impl->commitLocked();
+    if(!m_impl->commitLocked()) {
+        if(!hadPending) {
+            m_impl->rollbackUncommittedLocked();
+        }
+        return false;
+    }
+    return true;
 }
 
 bool DvdaMetabase::commit()

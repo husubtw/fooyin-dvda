@@ -1,10 +1,12 @@
 #include "core/dvda_disc.h"
 #include "core/dvda_metabase.h"
+#include "test_dvda_fixtures.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -21,6 +24,7 @@
 namespace {
 
 using namespace dvda;
+using namespace dvda::test;
 
 class ScopedTempDir
 {
@@ -53,32 +57,6 @@ private:
     std::filesystem::path m_path;
 };
 
-class InMemoryFs final : public DvdaFileSystem
-{
-public:
-    void add(std::string_view name, std::vector<uint8_t> data)
-    {
-        m_files[toUpperAscii(name)] = std::move(data);
-    }
-
-    [[nodiscard]] std::unique_ptr<RandomAccessStream> openFile(std::string_view relativePath) const override
-    {
-        const auto it = m_files.find(toUpperAscii(relativePath));
-        if(it == m_files.end()) {
-            return nullptr;
-        }
-        return std::make_unique<MemoryStream>(it->second);
-    }
-
-    [[nodiscard]] bool fileExists(std::string_view relativePath) const override
-    {
-        return m_files.contains(toUpperAscii(relativePath));
-    }
-
-private:
-    std::unordered_map<std::string, std::vector<uint8_t>> m_files;
-};
-
 std::string readTextFile(const std::filesystem::path& path)
 {
     std::ifstream ifs(path, std::ios::binary);
@@ -92,104 +70,9 @@ void writeTextFile(const std::filesystem::path& path, std::string_view content)
     ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
 
-void writeBe16(std::vector<uint8_t>& buf, size_t off, uint16_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((static_cast<uint32_t>(v) >> 8U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-void writeBe32(std::vector<uint8_t>& buf, size_t off, uint32_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-    buf[off + 2] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-    buf[off + 3] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-struct TrackSpec
-{
-    uint8_t dm{0xFF};
-    uint32_t pts{450000};
-    uint32_t first{0};
-    uint32_t last{0};
-};
-
-std::vector<uint8_t> makeSimpleAmgi(uint8_t audioTitlesets)
-{
-    std::vector<uint8_t> buf(2048, 0);
-    std::memcpy(buf.data(), "DVDAUDIO-AMG", 12);
-    buf[0x3F] = audioTitlesets;
-    return buf;
-}
-
-std::vector<uint8_t> makeSimpleAtsi(uint32_t aobLastSector, const std::vector<TrackSpec>& tracks)
-{
-    std::vector<uint8_t> buf(4096, 0);
-    std::memcpy(buf.data(), "DVDAUDIO-ATS", 12);
-    writeBe32(buf, 0x0C, aobLastSector + 4U);
-    writeBe32(buf, 0x1C, 1U);
-    writeBe32(buf, 0xC0, 0U);
-    std::memset(buf.data() + 0x180, 0xFF, static_cast<size_t>(14U) * 18U);
-    // Matrix 0: unity L->L, R->R
-    buf[0x180 + 0] = 0;
-    buf[0x180 + 1] = 0;
-    buf[0x180 + 2] = 0;
-    buf[0x180 + 5] = 0;
-
-    const size_t pgcit    = 0x0800;
-    const size_t titleOff = 16;
-    const auto sectorOff  = static_cast<uint16_t>(16U + (tracks.size() * 20U));
-    const size_t endOff   = titleOff + sectorOff + (tracks.size() * 12U);
-    writeBe16(buf, pgcit + 0, 1);
-    writeBe32(buf, pgcit + 4, static_cast<uint32_t>(endOff - 1U));
-    buf[pgcit + 8] = 1;
-    writeBe32(buf, pgcit + 12, static_cast<uint32_t>(titleOff));
-
-    const size_t tBase = pgcit + titleOff;
-    buf[tBase + 2]     = static_cast<uint8_t>(tracks.size());
-    buf[tBase + 3]     = static_cast<uint8_t>(tracks.size());
-    writeBe16(buf, tBase + 12, sectorOff);
-
-    for(size_t i = 0; i < tracks.size(); ++i) {
-        const size_t tsOff = tBase + 16U + (i * 20U);
-        buf[tsOff + 1]     = tracks[i].dm;
-        buf[tsOff + 4]     = static_cast<uint8_t>(i + 1U);
-        writeBe32(buf, tsOff + 10, tracks[i].pts);
-
-        const size_t spOff = tBase + sectorOff + (i * 12U);
-        writeBe32(buf, spOff + 4, tracks[i].first);
-        writeBe32(buf, spOff + 8, tracks[i].last);
-    }
-    return buf;
-}
-
 std::vector<uint8_t> makePs1PcmSector(uint8_t chAssign, const std::vector<uint8_t>& pcmPayload)
 {
-    std::vector<uint8_t> sec(kDvdBlockSize, 0);
-    sec[0]  = 0x00;
-    sec[1]  = 0x00;
-    sec[2]  = 0x01;
-    sec[3]  = 0xBA;
-    sec[13] = 0xF8;
-    sec[14] = 0x00;
-    sec[15] = 0x00;
-    sec[16] = 0x01;
-    sec[17] = 0xBD;
-
-    const size_t ps1Total = 4U + 9U + pcmPayload.size();
-    const auto pesLen     = static_cast<uint16_t>(3U + ps1Total);
-    sec[18]               = static_cast<uint8_t>((static_cast<uint32_t>(pesLen) >> 8U) & 0xFFU);
-    sec[19]               = static_cast<uint8_t>(pesLen & 0xFFU);
-    sec[22]               = 0x00;
-
-    const size_t ps1 = 23;
-    sec[ps1 + 0]     = 0xA0;
-    sec[ps1 + 3]     = 9;
-    sec[ps1 + 7]     = 0x00; // 16-bit G1/G2
-    sec[ps1 + 8]     = 0x00; // 48 kHz G1/G2
-    sec[ps1 + 10]    = chAssign;
-    std::memcpy(sec.data() + ps1 + 13U, pcmPayload.data(), pcmPayload.size());
-    return sec;
+    return dvda::test::makePs1PcmSector(PcmSectorFormat{.chAssign = chAssign}, pcmPayload);
 }
 
 TEST(MetabaseMd5Test, FormattingAndBupFallback)
@@ -911,6 +794,109 @@ TEST(MetabaseConcurrencyTest, ParallelWritersPreserveAllTracksAndBatchedCovers)
     }
     EXPECT_EQ(verify.readCover(AlbumArtId::Front), frontArt);
     EXPECT_EQ(verify.readCover(AlbumArtId::Back), backArt);
+}
+
+TEST(MetabaseAtomicCommitTest, FailedCommitReloadsBeforeRetryAndPreservesFilePermissions)
+{
+    const ScopedTempDir tmp("dvda_mb_retry_perms");
+    const std::string md5 = "1234567890ABCDEF1234567890ABCDEF";
+    const auto storeDir   = tmp.path() / "store";
+    std::filesystem::create_directories(storeDir);
+    const auto xmlPath = storeDir / (md5 + ".xml");
+
+    const SubsongId id1 = SubsongId::encode(1, 1, 1, false);
+    const SubsongId id2 = SubsongId::encode(1, 1, 2, false);
+
+    // 1a. Fresh XML creation must apply 0644 & ~umask instead of leaving mkstemp's 0600 permissions.
+    {
+        DvdaMetabase seed;
+        ASSERT_TRUE(seed.openFile(xmlPath, md5));
+        TrackMetadata m0;
+        m0.setTagValue("TITLE", "Initial");
+        ASSERT_TRUE(seed.writeTrack(id1, m0));
+    }
+    {
+        unsigned int expectedUmask = 0022U;
+        if(std::ifstream status("/proc/self/status"); status.is_open()) {
+            std::string line;
+            while(std::getline(status, line)) {
+                constexpr std::string_view kPrefix = "Umask:";
+                if(line.starts_with(kPrefix)) {
+                    std::string_view val = std::string_view(line).substr(kPrefix.size());
+                    while(!val.empty() && (val.front() == ' ' || val.front() == '\t')) {
+                        val.remove_prefix(1);
+                    }
+                    unsigned int parsed  = 0;
+                    const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed, 8);
+                    if(ec == std::errc{} && ptr == val.data() + val.size()) {
+                        expectedUmask = parsed & 0777U;
+                    }
+                    break;
+                }
+            }
+        }
+        struct stat st{};
+        ASSERT_EQ(::stat(xmlPath.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777U, 0644U & ~expectedUmask);
+    }
+
+    // 1b. Permission preservation: updating an existing non-default 0640 XML must preserve 0640.
+    ASSERT_EQ(::chmod(xmlPath.c_str(), 0640), 0);
+    {
+        DvdaMetabase mb;
+        ASSERT_TRUE(mb.openFile(xmlPath, md5));
+        TrackMetadata m1;
+        m1.setTagValue("TITLE", "Updated");
+        ASSERT_TRUE(mb.writeTrack(id1, m1));
+        struct stat st{};
+        ASSERT_EQ(::stat(xmlPath.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & 0777U, 0640U);
+    }
+
+    // 2. Failed writeTrack followed by concurrent write from another instance must not clobber concurrent track on
+    // retry.
+    if(::geteuid() != 0U) {
+        DvdaMetabase mbA;
+        ASSERT_TRUE(mbA.openFile(xmlPath, md5));
+
+        ASSERT_EQ(::chmod(storeDir.c_str(), 0555), 0);
+        TrackMetadata m1;
+        m1.setTagValue("TITLE", "Retried Track 1");
+        EXPECT_FALSE(mbA.writeTrack(id1, m1));
+        ASSERT_EQ(::chmod(storeDir.c_str(), 0755), 0);
+
+        {
+            DvdaMetabase mbB;
+            ASSERT_TRUE(mbB.openFile(xmlPath, md5));
+            TrackMetadata m2;
+            m2.setTagValue("TITLE", "Concurrent Track 2");
+            ASSERT_TRUE(mbB.writeTrack(id2, m2));
+        }
+
+        ASSERT_TRUE(mbA.writeTrack(id1, m1));
+
+        // Repeat the same failed-commit -> concurrent-write -> retry cycle for writeCovers().
+        ASSERT_EQ(::chmod(storeDir.c_str(), 0555), 0);
+        const std::vector<uint8_t> frontArt = {0xFF, 0xD8, 0xFF, 0xE0, 0x99};
+        EXPECT_FALSE(mbA.writeCover(AlbumArtId::Front, frontArt));
+        ASSERT_EQ(::chmod(storeDir.c_str(), 0755), 0);
+
+        {
+            DvdaMetabase mbC;
+            ASSERT_TRUE(mbC.openFile(xmlPath, md5));
+            TrackMetadata m2Updated;
+            m2Updated.setTagValue("TITLE", "Concurrent Track 2 After Cover Fail");
+            ASSERT_TRUE(mbC.writeTrack(id2, m2Updated));
+        }
+
+        ASSERT_TRUE(mbA.writeCover(AlbumArtId::Front, frontArt));
+
+        DvdaMetabase verify;
+        ASSERT_TRUE(verify.openFile(xmlPath, md5));
+        EXPECT_EQ(verify.titleOverride(id1), "Retried Track 1");
+        EXPECT_EQ(verify.titleOverride(id2), "Concurrent Track 2 After Cover Fail");
+        EXPECT_EQ(verify.readCover(AlbumArtId::Front), frontArt);
+    }
 }
 
 } // namespace

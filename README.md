@@ -1,6 +1,6 @@
 # fooyin-dvda
 
-Native Linux DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooyin/fooyin) (`>= 0.15.1`).
+Native Linux DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooyin/fooyin) (`>= 0.15.1`, tested on `0.15.1` and `0.16.0`).
 
 ## Features
 
@@ -15,17 +15,17 @@ Native Linux DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://gi
 ## Build Dependencies
 
 ### Required
-- `fooyin >= 0.15.1` (development headers and CMake config)
-- `qt6-base`
-- `ffmpeg` (`libavcodec >= 61`, `libavutil >= 59`)
-- `libdvdread >= 7.0`
+- `fooyin >= 0.15.1` (development headers and CMake config; tested with `0.15.1` and `0.16.0`)
+- `qt6-base` (`>= 6.4`)
+- `ffmpeg` (`libavcodec >= 60`, `libavutil >= 58`; tested up to FFmpeg `9.1`)
+- `libdvdread >= 6.1` (uses `DVDOpenStreamAudio` on `>= 7.0` and `DVDOpenStream2` on `6.1.x`)
 - `pugixml`
 - `cmake >= 3.21`
 - `ninja`
 - C++23 compiler (GCC or Clang)
 
 ### Optional (Development & Verification)
-- `gtest` (for `dvda_core_tests` and `dvda_plugin_tests`)
+- `gtest` (for `dvda_core_tests`, `dvda_plugin_tests`, and headless `dvda_gui_tests`)
 - `clang-format`
 - `clang-tidy`
 - `python` (used by `./scripts/verify.sh`)
@@ -47,15 +47,24 @@ install -Dm755 build-release/fyplugin_dvda.so ~/.local/lib/fooyin/plugins/fyplug
 
 Restart `fooyin` and verify **DVD-Audio** is enabled under **Settings → Plugins**.
 
+### `.fyplugin` Bundle Packaging
+
+```bash
+cmake -S . -B build-bundle -G Ninja -DCMAKE_BUILD_TYPE=Release -DDVDA_BUILD_BUNDLE=ON -DDVDA_BUILD_TESTS=OFF
+cmake --build build-bundle --target package_plugin
+```
+
+Produces `build-bundle/dvda-linux-x64.fyplugin` containing `linux-x64/fyplugin_dvda.so` and `licenses/LICENSE`.
+
 ### Full Verification Suite
 
-Runs `dev` and `asan` presets, ASan/UBSan/LSan unit tests, `libdvda_core.a` symbol hygiene checks, `clang-format`, `clang-tidy`, and `ldd -r` linkage checks:
+Runs `dev`, `asan`, and `release` presets, ASan/UBSan/LSan core/plugin/GUI unit tests, `libdvda_core.a` symbol hygiene checks, `clang-format`, `clang-tidy`, and `ldd -r` linkage checks:
 
 ```bash
 ./scripts/verify.sh
 ```
 
-## Known `fooyin 0.15.1` Host Notes
+## Known `fooyin 0.15.1` / `0.16.0` Host Notes
 
 - **Batch-editing multi-subsong `.iso` tags**: Stop playback before batch-editing tags across subsongs of an `.iso` image so the active playback handle does not conflict with metadata updates.
 - **Write permissions for tag/cover writes**: `fooyin` requires write permission on the target track path before invoking plugin tag/cover write handlers (even when tags are written to the central `dvda_metabase` store).

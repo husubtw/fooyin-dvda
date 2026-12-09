@@ -60,10 +60,13 @@ uint32_t computeSeekTargetBlock(const DiscTrack& track, double ratio) noexcept
 std::optional<std::array<uint8_t, kDvdBlockSize>> readFirstAobSectorFromFs(const DvdaFileSystem& fs)
 {
     uint32_t maxTs = 9U;
-    if(auto amgi = fs.openFile("AUDIO_TS.IFO")) {
-        std::array<uint8_t, 0x40> hdr{};
-        if(amgi->readExactAt(0, hdr) == hdr.size() && matchesAscii(hdr, 0, "DVDAUDIO-AMG") && hdr[0x3F] > 0U) {
-            maxTs = std::min<uint32_t>(hdr[0x3F], kMaxAudioTitlesets);
+    for(const char* candidate : {"AUDIO_TS.IFO", "AUDIO_TS.BUP"}) {
+        if(auto amgi = fs.openFile(candidate)) {
+            std::array<uint8_t, 0x40> hdr{};
+            if(amgi->readExactAt(0, hdr) == hdr.size() && matchesAscii(hdr, 0, "DVDAUDIO-AMG") && hdr[0x3F] > 0U) {
+                maxTs = std::min<uint32_t>(hdr[0x3F], kMaxAudioTitlesets);
+                break;
+            }
         }
     }
 
@@ -790,7 +793,7 @@ void DvdaDisc::performTrackTailLookahead()
     extractPs1FromBlocks(std::span<const uint8_t>(m_blockScratch.data(), got * kDvdBlockSize), tailPs1, nullptr);
 
     if(m_activeStreamId == StreamId::Mlp || m_activePs1Header.streamId == StreamId::Mlp) {
-        const auto nextSync = findMajorSyncOffset(tailPs1, 0);
+        const auto nextSync = findValidatedMajorSyncOffset(tailPs1, 0);
         if(nextSync && *nextSync > 0U) {
             m_esBuffer.insert(m_esBuffer.end(), tailPs1.begin(),
                               tailPs1.begin() + static_cast<std::ptrdiff_t>(*nextSync));
@@ -985,7 +988,7 @@ bool DvdaDisc::handleMidStreamResync(size_t minSkipOffset)
         return false;
     }
 
-    const auto nextSync = findMajorSyncOffset(avail, minSkipOffset);
+    const auto nextSync = findValidatedMajorSyncOffset(avail, minSkipOffset);
     if(nextSync) {
         if(*nextSync > 0U) {
             consumeEsBytes(*nextSync);
@@ -1001,9 +1004,10 @@ bool DvdaDisc::handleMidStreamResync(size_t minSkipOffset)
         return false;
     }
 
-    // Keep trailing 7 bytes in case a major sync straddles the next read boundary.
-    if(avail.size() > 7U) {
-        consumeEsBytes(avail.size() - 7U);
+    // Keep trailing 64 bytes so a major sync header (32B MLP / up to 64B TrueHD+ext) straddling reads is preserved.
+    constexpr size_t kResyncCarryBytes = 64U;
+    if(avail.size() > kResyncCarryBytes) {
+        consumeEsBytes(avail.size() - kResyncCarryBytes);
         if(m_mlpDecoder.isInitialized()) {
             m_mlpDecoder.flush();
         }

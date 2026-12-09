@@ -156,7 +156,11 @@ std::unique_ptr<UdfFileSystem> UdfFileSystem::open(std::shared_ptr<RandomAccessS
         streamCb.pf_read  = &streamReadCallback;
         streamCb.pf_readv = nullptr;
 
+#ifdef DVDA_HAVE_DVDOPENSTREAMAUDIO
         const ScopedDvdReader reader(DVDOpenStreamAudio(isoStream.get(), &logCb, &streamCb));
+#else
+        const ScopedDvdReader reader(DVDOpenStream2(isoStream.get(), &logCb, &streamCb));
+#endif
         if(!reader) {
             return nullptr;
         }

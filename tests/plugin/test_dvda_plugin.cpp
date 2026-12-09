@@ -3,6 +3,7 @@
 #include "plugin/dvdareader.h"
 #include "plugin/dvdasettings.h"
 #include "plugin/qiodevice_media.h"
+#include "test_dvda_fixtures.h"
 
 #include <utils/settings/settingsmanager.h>
 
@@ -33,6 +34,7 @@ namespace {
 
 using namespace Fooyin;
 using namespace Fooyin::Dvda;
+using namespace ::dvda::test;
 
 constexpr size_t kBlockSize = ::dvda::kDvdBlockSize;
 
@@ -47,194 +49,6 @@ void ensureQCoreApplication()
     static char* argv[]                                = {arg0, nullptr};
     static const std::unique_ptr<QCoreApplication> app = std::make_unique<QCoreApplication>(argc, argv);
     (void)app;
-}
-
-void writeLe16(std::vector<uint8_t>& buf, size_t off, uint16_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>(v & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((static_cast<uint32_t>(v) >> 8U) & 0xFFU);
-}
-
-void writeLe32(std::vector<uint8_t>& buf, size_t off, uint32_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>(v & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-    buf[off + 2] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-    buf[off + 3] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-}
-
-void writeBe16(std::vector<uint8_t>& buf, size_t off, uint16_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((static_cast<uint32_t>(v) >> 8U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-void writeBe32(std::vector<uint8_t>& buf, size_t off, uint32_t v)
-{
-    buf[off + 0] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
-    buf[off + 1] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
-    buf[off + 2] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
-    buf[off + 3] = static_cast<uint8_t>(v & 0xFFU);
-}
-
-struct UdfFeSpec
-{
-    uint32_t feRelLba{0};
-    uint8_t fileType{0};
-    uint32_t dataRelLba{0};
-    uint32_t dataLen{0};
-};
-
-struct UdfFidSpec
-{
-    size_t dirBase{0};
-    std::string_view name;
-    uint32_t targetFeRelLba{0};
-    uint8_t characteristics{0};
-};
-
-std::vector<uint8_t> buildSyntheticUdfIso(const std::string& volId,
-                                          const std::vector<std::pair<std::string, std::vector<uint8_t>>>& audioTsFiles)
-{
-    constexpr uint32_t kPartStart = 300;
-    constexpr uint32_t kPartLen   = 600;
-    std::vector<uint8_t> iso(static_cast<size_t>(kPartStart + kPartLen) * kBlockSize, 0);
-
-    const auto sectorOff = [](uint32_t lba) -> size_t {
-        return static_cast<size_t>(lba) * kBlockSize;
-    };
-
-    const size_t avdp = sectorOff(256);
-    writeLe16(iso, avdp + 0, 2);
-    writeLe32(iso, avdp + 16, 4U * ::dvda::kDvdBlockSize);
-    writeLe32(iso, avdp + 20, 32);
-    writeLe32(iso, avdp + 24, 4U * ::dvda::kDvdBlockSize);
-    writeLe32(iso, avdp + 28, 32);
-
-    const size_t pvd = sectorOff(32);
-    writeLe16(iso, pvd + 0, 1);
-    iso[pvd + 24]     = 8;
-    const size_t vlen = std::min<size_t>(volId.size(), 30U);
-    std::memcpy(iso.data() + pvd + 25, volId.data(), vlen);
-    iso[pvd + 24 + 31] = static_cast<uint8_t>(vlen + 1U);
-
-    const size_t pd = sectorOff(33);
-    writeLe16(iso, pd + 0, 5);
-    writeLe16(iso, pd + 22, 0);
-    writeLe32(iso, pd + 188, kPartStart);
-    writeLe32(iso, pd + 192, kPartLen);
-
-    const size_t lvd = sectorOff(34);
-    writeLe16(iso, lvd + 0, 6);
-    writeLe32(iso, lvd + 212, ::dvda::kDvdBlockSize);
-    writeLe32(iso, lvd + 248, ::dvda::kDvdBlockSize);
-    writeLe32(iso, lvd + 252, 0);
-    writeLe16(iso, lvd + 256, 0);
-
-    writeLe16(iso, sectorOff(35), 8);
-
-    const size_t fsd = sectorOff(kPartStart + 0);
-    writeLe16(iso, fsd + 0, 256);
-    writeLe32(iso, fsd + 400, ::dvda::kDvdBlockSize);
-    writeLe32(iso, fsd + 404, 1);
-    writeLe16(iso, fsd + 408, 0);
-
-    const auto writeFileEntry = [&](UdfFeSpec spec) {
-        const size_t fe = sectorOff(kPartStart + spec.feRelLba);
-        writeLe16(iso, fe + 0, 261);
-        iso[fe + 16 + 11] = spec.fileType;
-        writeLe16(iso, fe + 16 + 18, 0);
-        writeLe32(iso, fe + 56, spec.dataLen);
-        writeLe32(iso, fe + 60, spec.dataLen);
-        writeLe32(iso, fe + 168, 0);
-        writeLe32(iso, fe + 172, 8);
-        writeLe32(iso, fe + 176, spec.dataLen);
-        writeLe32(iso, fe + 180, spec.dataRelLba);
-    };
-
-    const auto appendFid = [&](const UdfFidSpec& spec, size_t& cursor) {
-        const size_t off = spec.dirBase + cursor;
-        writeLe16(iso, off + 0, 257);
-        iso[off + 18]  = spec.characteristics;
-        const auto lfi = static_cast<uint8_t>(spec.name.size() + 1U);
-        iso[off + 19]  = lfi;
-        writeLe32(iso, off + 20, ::dvda::kDvdBlockSize);
-        writeLe32(iso, off + 24, spec.targetFeRelLba);
-        writeLe16(iso, off + 28, 0);
-        writeLe16(iso, off + 36, 0);
-        iso[off + 38] = 8;
-        std::memcpy(iso.data() + off + 39, spec.name.data(), spec.name.size());
-        cursor += static_cast<size_t>(4U) * ((38U + static_cast<size_t>(lfi) + 3U) / 4U);
-    };
-
-    size_t rootDirLen = 0;
-    appendFid({.dirBase = sectorOff(kPartStart + 2), .name = "AUDIO_TS", .targetFeRelLba = 3, .characteristics = 2},
-              rootDirLen);
-    writeFileEntry({.feRelLba = 1, .fileType = 4, .dataRelLba = 2, .dataLen = static_cast<uint32_t>(rootDirLen)});
-
-    size_t audioDirLen   = 0;
-    uint32_t nextDataRel = 20;
-    for(size_t i = 0; i < audioTsFiles.size(); ++i) {
-        const auto feRel            = static_cast<uint32_t>(5U + i);
-        const auto& [name, content] = audioTsFiles[i];
-        const auto blocks           = static_cast<uint32_t>((content.size() + kBlockSize - 1U) / kBlockSize);
-        if(!content.empty()) {
-            std::memcpy(iso.data() + sectorOff(kPartStart + nextDataRel), content.data(), content.size());
-        }
-        writeFileEntry({
-            .feRelLba   = feRel,
-            .fileType   = 5,
-            .dataRelLba = nextDataRel,
-            .dataLen    = static_cast<uint32_t>(content.size()),
-        });
-        appendFid({.dirBase = sectorOff(kPartStart + 4), .name = name, .targetFeRelLba = feRel, .characteristics = 0},
-                  audioDirLen);
-        nextDataRel += std::max(blocks, 1U);
-    }
-    writeFileEntry({.feRelLba = 3, .fileType = 4, .dataRelLba = 4, .dataLen = static_cast<uint32_t>(audioDirLen)});
-
-    return iso;
-}
-
-struct PcmSectorFormat
-{
-    uint8_t g1BitsCode{0}; // 0=16, 1=20, 2=24
-    uint8_t g2BitsCode{0};
-    uint8_t g1RateCode{0}; // 0=48k
-    uint8_t g2RateCode{0};
-    uint8_t chAssign{1}; // 1=L,R; 20=5.1 (Lf,Rf,Ls,Rs + C,LFE)
-};
-
-std::vector<uint8_t> makePs1PcmSector(PcmSectorFormat fmt, std::span<const uint8_t> payload)
-{
-    std::array<uint8_t, 9> extra{};
-    extra[3] = static_cast<uint8_t>((static_cast<uint32_t>(fmt.g1BitsCode) << 4U) | (fmt.g2BitsCode & 0x0FU));
-    extra[4] = static_cast<uint8_t>((static_cast<uint32_t>(fmt.g1RateCode) << 4U) | (fmt.g2RateCode & 0x0FU));
-    extra[6] = fmt.chAssign;
-
-    std::vector<uint8_t> sector(kBlockSize, 0);
-    sector[0] = 0x00;
-    sector[1] = 0x00;
-    sector[2] = 0x01;
-    sector[3] = 0xBA;
-
-    const size_t pesOff     = 14;
-    const size_t ps1HdrLen  = 4U + extra.size();
-    const size_t pesPayload = 3U + ps1HdrLen + payload.size();
-    sector[pesOff + 0]      = 0x00;
-    sector[pesOff + 1]      = 0x00;
-    sector[pesOff + 2]      = 0x01;
-    sector[pesOff + 3]      = 0xBD;
-    writeBe16(sector, pesOff + 4, static_cast<uint16_t>(pesPayload));
-    sector[pesOff + 6] = 0x80;
-    sector[pesOff + 8] = 0x00;
-
-    const size_t ps1Off = pesOff + 9;
-    sector[ps1Off + 0]  = 0xA0;
-    sector[ps1Off + 3]  = static_cast<uint8_t>(extra.size());
-    std::memcpy(sector.data() + ps1Off + 4, extra.data(), extra.size());
-    std::memcpy(sector.data() + ps1Off + ps1HdrLen, payload.data(), payload.size());
-    return sector;
 }
 
 std::vector<uint8_t> make24Bit51Payload(size_t framePairs)
@@ -284,76 +98,6 @@ std::vector<uint8_t> make16BitStereoPayload(size_t framePairs, StereoSample16 sa
     return out;
 }
 
-struct SyntheticTrackDef
-{
-    uint32_t durationPts{0};
-    uint8_t downmixMatrix{0xFF};
-    uint32_t firstBlock{0};
-    uint32_t lastBlock{0};
-};
-
-std::vector<uint8_t> buildAmgiIfo(uint8_t audioTitlesets)
-{
-    std::vector<uint8_t> amgi(kBlockSize, 0);
-    std::memcpy(amgi.data(), "DVDAUDIO-AMG", 12);
-    amgi[0x3F] = audioTitlesets;
-    return amgi;
-}
-
-std::vector<uint8_t> buildAtsiIfo(const std::vector<SyntheticTrackDef>& tracks, uint32_t aobTotalBlocks)
-{
-    std::vector<uint8_t> atsi(2U * kBlockSize, 0);
-    std::memcpy(atsi.data(), "DVDAUDIO-ATS", 12);
-    const uint32_t atsiLastSector = 1;
-    const uint32_t atsLastSector  = (2U * (atsiLastSector + 1U)) + (aobTotalBlocks > 0U ? (aobTotalBlocks - 1U) : 0U);
-    writeBe32(atsi, 0x00C, atsLastSector);
-    writeBe32(atsi, 0x01C, atsiLastSector);
-    writeBe32(atsi, 0x0C0, 0); // audio titleset (atsm_vobs == 0)
-
-    // Downmix matrix 0 at +0x180 (18 bytes): unity L<-ch0, R<-ch1, muted others
-    const size_t dm0 = 0x180;
-    atsi[dm0 + 0]    = 0x00; // phaseL
-    atsi[dm0 + 1]    = 0x00; // phaseR
-    for(size_t ch = 0; ch < 8U; ++ch) {
-        atsi[dm0 + 2U + (2U * ch)]      = (ch == 0U) ? 0x00U : 0xFFU;
-        atsi[dm0 + 2U + (2U * ch) + 1U] = (ch == 1U) ? 0x00U : 0xFFU;
-    }
-
-    // AUDIO_PGCIT at +0x0800
-    const size_t pgcit = 0x0800;
-    writeBe16(atsi, pgcit + 0, 1); // nr_of_titles = 1
-
-    // Title index table at pgcit + 8 (8 bytes)
-    const uint32_t titleOff = 16;
-    atsi[pgcit + 8]         = 1;
-    writeBe32(atsi, pgcit + 12, titleOff);
-
-    // Title header at pgcit + titleOff (16 bytes)
-    const size_t th       = pgcit + titleOff;
-    const auto nTracks    = static_cast<uint8_t>(tracks.size());
-    const auto spTableOff = static_cast<uint16_t>(16U + (static_cast<size_t>(nTracks) * 20U));
-    atsi[th + 2]          = nTracks;
-    atsi[th + 3]          = nTracks; // 1 sector pointer per track
-    writeBe16(atsi, th + 12, spTableOff);
-
-    for(size_t i = 0; i < tracks.size(); ++i) {
-        const size_t tsOff = th + 16U + (i * 20U);
-        atsi[tsOff + 0]    = 0;
-        atsi[tsOff + 1]    = tracks[i].downmixMatrix;
-        atsi[tsOff + 4]    = static_cast<uint8_t>(i + 1U); // 1-based sector pointer index
-        writeBe32(atsi, tsOff + 6, 0);
-        writeBe32(atsi, tsOff + 10, tracks[i].durationPts);
-
-        const size_t spOff = th + spTableOff + (i * 12U);
-        writeBe32(atsi, spOff + 4, tracks[i].firstBlock);
-        writeBe32(atsi, spOff + 8, tracks[i].lastBlock);
-    }
-
-    const auto lastByte = static_cast<uint32_t>(titleOff + spTableOff + (tracks.size() * 12U) - 1U);
-    writeBe32(atsi, pgcit + 4, lastByte);
-    return atsi;
-}
-
 void writeFile(const std::filesystem::path& path, std::span<const uint8_t> data)
 {
     std::filesystem::create_directories(path.parent_path());
@@ -377,7 +121,7 @@ struct SyntheticDiscFixture
 SyntheticDiscFixture buildThreeTrackDisc()
 {
     SyntheticDiscFixture fx;
-    fx.amgi     = buildAmgiIfo(1);
+    fx.amgi     = makeSimpleAmgi(1);
     fx.storeMd5 = ::dvda::DvdaMetabase::computeMd5Hex(fx.amgi);
 
     // Track 1 (blocks 0..3): 5.1 24-bit 48 kHz LPCM (arrangement 20), 10.0s, downmix matrix 0
@@ -405,12 +149,12 @@ SyntheticDiscFixture buildThreeTrackDisc()
         fx.aob.insert(fx.aob.end(), secStereo.begin(), secStereo.end());
     }
 
-    const std::vector<SyntheticTrackDef> defs = {
-        {.durationPts = 10U * 90000U, .downmixMatrix = 0, .firstBlock = 0, .lastBlock = 3},
-        {.durationPts = 2U * 90000U, .downmixMatrix = 0xFF, .firstBlock = 4, .lastBlock = 5},
-        {.durationPts = 5U * 90000U, .downmixMatrix = 0xFF, .firstBlock = 6, .lastBlock = 11},
+    const std::vector<SimpleTrackSpec> defs = {
+        {.dm = 0, .pts = 10U * 90000U, .first = 0, .last = 3},
+        {.dm = 0xFF, .pts = 2U * 90000U, .first = 4, .last = 5},
+        {.dm = 0xFF, .pts = 5U * 90000U, .first = 6, .last = 11},
     };
-    fx.atsi = buildAtsiIfo(defs, 12);
+    fx.atsi = makeSimpleAtsi(11, defs);
 
     fx.iso = buildSyntheticUdfIso("TEST_DVDA", {
                                                    {"AUDIO_TS.IFO", fx.amgi},
@@ -478,6 +222,18 @@ TEST_F(DvdaPluginTest, ReaderCapabilitiesBeforeInitAndExtensions)
     EXPECT_EQ(decoder.extensions(), expected);
     EXPECT_EQ(decoder.preferredExtensions(), expected);
     EXPECT_TRUE(decoder.allowsConcurrentDecoding());
+
+    // Default central metabase path resolution must be lazy (no eager mkpath on probe/init).
+    const QString expectedBase = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    ASSERT_FALSE(expectedBase.isEmpty());
+    const auto expectedMetabaseDir = std::filesystem::path(expectedBase.toStdString()) / "dvda_metabase";
+    std::error_code ec;
+    std::filesystem::remove_all(expectedMetabaseDir, ec);
+    ASSERT_FALSE(std::filesystem::exists(expectedMetabaseDir));
+
+    const auto opts = loadDecodeOptions(m_settings.get(), QString::fromStdString((m_tempDir / "probe.iso").string()));
+    EXPECT_EQ(opts.centralMetabaseDir, expectedMetabaseDir);
+    EXPECT_FALSE(std::filesystem::exists(expectedMetabaseDir));
 }
 
 TEST_F(DvdaPluginTest, SacdIsoAndNonDvdaIsoRejectedWithoutClosingDevice)

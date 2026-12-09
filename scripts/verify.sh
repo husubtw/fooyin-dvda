@@ -105,6 +105,10 @@ log_step "Configure & build preset: asan (${ASAN_BUILD_DIR})"
 cmake --preset asan
 cmake --build --preset asan
 
+log_step "Configure & build preset: release (${RELEASE_BUILD_DIR})"
+cmake --preset release
+cmake --build --preset release
+
 log_step "Run ASan/UBSan/LSan tests"
 CORE_TESTS_BIN="$(find_artifact "${ASAN_BUILD_DIR}" "dvda_core_tests" "-executable")"
 [[ -n "${CORE_TESTS_BIN}" ]] || die "dvda_core_tests executable not found under ${ASAN_BUILD_DIR}"
@@ -115,6 +119,13 @@ if [[ -n "${PLUGIN_TESTS_BIN}" ]]; then
     ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "${PLUGIN_TESTS_BIN}"
 else
     log_skip "dvda_plugin_tests not present yet"
+fi
+
+GUI_TESTS_BIN="$(find_artifact "${ASAN_BUILD_DIR}" "dvda_gui_tests" "-executable")"
+if [[ -n "${GUI_TESTS_BIN}" ]]; then
+    QT_QPA_PLATFORM=offscreen ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "${GUI_TESTS_BIN}"
+else
+    log_skip "dvda_gui_tests not present yet"
 fi
 
 log_step "Check libdvda_core.a symbol hygiene (zero Qt/Fooyin symbols)"

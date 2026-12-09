@@ -25,7 +25,6 @@ DvdaPluginConfigDialog::DvdaPluginConfigDialog(SettingsManager* settings, QWidge
                      [this] { m_widget->loadDefaults(); });
 
     auto* layout = new QVBoxLayout(this);
-    layout->setSizeConstraint(QLayout::SetFixedSize);
     layout->addWidget(m_widget);
     layout->addWidget(buttons);
 }

@@ -78,6 +78,29 @@ size_t RandomAccessStream::readExactAt(uint64_t offset, std::span<uint8_t> buffe
     return total;
 }
 
+std::optional<std::vector<uint8_t>> RandomAccessStream::readAllBounded(size_t maxBytes)
+{
+    const uint64_t len = size();
+    if(len == 0ULL || len > maxBytes) {
+        return std::nullopt;
+    }
+    std::vector<uint8_t> data(static_cast<size_t>(len));
+    if(readExactAt(0, data) != data.size()) {
+        return std::nullopt;
+    }
+    return data;
+}
+
+std::optional<std::vector<uint8_t>> DvdaFileSystem::readFileBounded(std::string_view relativePath,
+                                                                    size_t maxBytes) const
+{
+    auto stream = openFile(relativePath);
+    if(!stream) {
+        return std::nullopt;
+    }
+    return stream->readAllBounded(maxBytes);
+}
+
 FileStream::~FileStream()
 {
     close();
