@@ -1,3 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 husubtw
+//
+// MLP/LPCM and TrueHD channel assignment tables, downmix gain conversion, and
+// bitrate compression heuristics adapted from foo_input_dvda (LGPL-2.1-or-later):
+//   Copyright (C) 2009-2025 Maxim V. Anisiutkin <maxim.anisiutkin@gmail.com>
+
 #pragma once
 
 #include <array>

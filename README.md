@@ -69,6 +69,17 @@ Runs `dev`, `asan`, and `release` presets, ASan/UBSan/LSan core/plugin/GUI unit 
 - **Batch-editing multi-subsong `.iso` tags**: Stop playback before batch-editing tags across subsongs of an `.iso` image so the active playback handle does not conflict with metadata updates.
 - **Write permissions for tag/cover writes**: `fooyin` requires write permission on the target track path before invoking plugin tag/cover write handlers (even when tags are written to the central `dvda_metabase` store).
 
-## License
+## License & Acknowledgments
 
 Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
+
+This plugin is intended solely for personal playback of legally owned discs and media.
+
+### Upstream Attributions
+
+- **[fooyin](https://github.com/fooyin/fooyin)** (`GPL-3.0-or-later`, Luke Taylor) — host audio player and plugin SDK.
+- **[FFmpeg](https://ffmpeg.org/)** (`libavcodec`, `libavutil`, `LGPL-2.1-or-later` / `GPL-2.0-or-later`) — MLP / TrueHD decoding, MD5 hashing, and Base64 encoding/decoding.
+- **[libdvdread](https://code.videolan.org/videolan/libdvdread)** (`GPL-2.0-or-later`, VideoLAN) — UDF filesystem indexing for `.iso` images.
+- **[pugixml](https://pugixml.org/)** (`MIT`) — XML parsing and serialization for `dvda_metabase` files.
+- **[VideoLAN `libdvdcss`](https://code.videolan.org/videolan/libdvdcss) / `libdvdcpxm`** (`GPL-2.0-or-later`, VideoLAN, Maxim V. Anisiutkin, Saifelden Ismail) — CPPM/CPRM C2 cipher, MKB processing, device key tables, and CSS bus-key authentication adapted in `src/core/dvda_cpxm.cpp`.
+- **`foo_input_dvda`** (`LGPL-2.1-or-later`, Maxim V. Anisiutkin) — DVD-Audio channel assignment tables/heuristics adapted in `src/core/dvda_types.h` and `dvda_metabase` XML v1.2 format compatibility.

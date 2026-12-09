@@ -1,3 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 husubtw
+//
+// CPPM/CPRM C2 cipher, MKB processing, device key tables, and CSS bus-key
+// authentication tables/logic adapted from VideoLAN libdvdcss / libdvdcpxm
+// (GPL-2.0-or-later):
+//   Copyright (C) 1999-2025 VideoLAN
+//   Copyright (C) Maxim V. Anisiutkin <Maxim.Anisiutkin@gmail.com>
+//   Copyright (C) 2025 Saifelden Ismail <saifeldenmi@gmail.com>
+
 #include "core/dvda_cpxm.h"
 
 #include "core/endian.h"
