@@ -25,6 +25,7 @@ class UdfFileSystem final : public DvdaFileSystem
 {
 public:
     [[nodiscard]] static std::unique_ptr<UdfFileSystem> open(std::shared_ptr<RandomAccessStream> isoStream);
+    [[nodiscard]] static std::unique_ptr<UdfFileSystem> openBuiltinUdf(std::shared_ptr<RandomAccessStream> isoStream);
 
     [[nodiscard]] std::unique_ptr<RandomAccessStream> openFile(std::string_view relativePath) const override;
     [[nodiscard]] bool fileExists(std::string_view relativePath) const override;

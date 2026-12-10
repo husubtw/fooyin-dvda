@@ -171,6 +171,116 @@ TEST(UdfDiscTest, OpensSyntheticUdfIsoEnumeratesAndDecodes)
     EXPECT_EQ(pcmOut.size(), pcmSamples.size());
 }
 
+TEST(UdfDiscTest, BuiltinUdfFallbackMatchesLibdvdreadAndHandlesEdgeCases)
+{
+    const std::vector<uint8_t> pcmSamples(16, 0x2A);
+    const auto aob  = makePs1PcmSector({.g1BitsCode = 0, .g1RateCode = 0, .chAssign = 1}, pcmSamples);
+    const auto amgi = makeSimpleAmgi(1);
+    const auto atsi = makeSimpleAtsi(0, {{.dm = 0, .pts = 900000, .first = 0, .last = 0}});
+    const std::vector<uint8_t> mkb{'D', 'V', 'D', 'A', 'U', 'D', 'I', 'O', '.', 'M', 'K', 'B', 0, 0, 0, 0};
+
+    const auto iso = buildSyntheticUdfIso("BUILTIN_DVDA", {
+                                                              {"AUDIO_TS.IFO", amgi},
+                                                              {"ATS_01_0.IFO", atsi},
+                                                              {"ATS_01_1.AOB", aob},
+                                                              {"DVDAUDIO.MKB", mkb},
+                                                          });
+
+    const auto isoStream = std::make_shared<MemoryStream>(iso);
+    auto libFs           = UdfFileSystem::open(isoStream);
+    auto builtinFs       = UdfFileSystem::openBuiltinUdf(isoStream);
+    ASSERT_NE(libFs, nullptr);
+    ASSERT_NE(builtinFs, nullptr);
+
+    EXPECT_EQ(builtinFs->volumeId(), libFs->volumeId());
+    EXPECT_EQ(builtinFs->entries().size(), libFs->entries().size());
+    for(const auto& [key, entry] : libFs->entries()) {
+        const auto it = builtinFs->entries().find(key);
+        ASSERT_NE(it, builtinFs->entries().end()) << "Missing key in builtin UDF: " << key;
+        EXPECT_EQ(it->second.lba, entry.lba) << key;
+        EXPECT_EQ(it->second.size, entry.size) << key;
+    }
+
+    const auto readAob = builtinFs->readFileBounded("ATS_01_1.AOB", kBlockSize * 2U);
+    ASSERT_TRUE(readAob.has_value());
+    EXPECT_EQ(*readAob, aob);
+
+    // Backup AVDP (at lastSector - 256) + RVDS fallback (MVDS zeroed, RVDS moved to LBA 40)
+    auto backupIso            = iso;
+    const size_t totalSectors = backupIso.size() / kBlockSize;
+    ASSERT_GT(totalSectors, 300U);
+    const size_t backupAvdpOff = (totalSectors - 257U) * kBlockSize;
+    std::memcpy(backupIso.data() + (40U * kBlockSize), backupIso.data() + (32U * kBlockSize), 4U * kBlockSize);
+    std::memset(backupIso.data() + (32U * kBlockSize), 0, 4U * kBlockSize);
+    std::memset(backupIso.data() + (256U * kBlockSize), 0, kBlockSize);
+    writeLe16(backupIso, backupAvdpOff + 0U, 2U);
+    writeLe32(backupIso, backupAvdpOff + 16U, 4U * kDvdBlockSize);
+    writeLe32(backupIso, backupAvdpOff + 20U, 32U); // zeroed MVDS
+    writeLe32(backupIso, backupAvdpOff + 24U, 4U * kDvdBlockSize);
+    writeLe32(backupIso, backupAvdpOff + 28U, 40U); // valid RVDS
+
+    auto backupFs = UdfFileSystem::openBuiltinUdf(std::make_shared<MemoryStream>(backupIso));
+    ASSERT_NE(backupFs, nullptr);
+    EXPECT_EQ(backupFs->volumeId(), "BUILTIN_DVDA");
+    EXPECT_TRUE(backupFs->fileExists("AUDIO_TS.IFO"));
+    EXPECT_TRUE(backupFs->fileExists("ATS_01_1.AOB"));
+
+    // Inline root directory (icbFlags & 7 == 3) + 16-bit OSTA CS0 name + skipped deleted FID
+    auto inlineIso     = iso;
+    const size_t feOff = static_cast<size_t>(300U + 1U) * kBlockSize;
+    std::memset(inlineIso.data() + feOff + 176U, 0, kBlockSize - 176U);
+    writeLe16(inlineIso, feOff + 16U + 18U, 3U); // inline allocation descriptor
+    size_t cur = 0;
+    // Deleted FID for AUDIO_TS pointing to invalid ICB 999 (must be skipped)
+    {
+        const size_t off = feOff + 176U + cur;
+        writeLe16(inlineIso, off + 0U, 257U);
+        inlineIso[off + 18U] = 0x06U; // directory | deleted
+        inlineIso[off + 19U] = 9U;
+        writeLe32(inlineIso, off + 20U, kDvdBlockSize);
+        writeLe32(inlineIso, off + 24U, 999U);
+        inlineIso[off + 38U] = 8U;
+        std::memcpy(inlineIso.data() + off + 39U, "AUDIO_TS", 8U);
+        cur += size_t{4U} * ((size_t{38U} + size_t{9U} + size_t{3U}) / size_t{4U});
+    }
+    // Live 16-bit OSTA CS0 FID for "audio_ts" pointing to valid ICB 3
+    {
+        const std::string_view name = "audio_ts";
+        const size_t off            = feOff + 176U + cur;
+        writeLe16(inlineIso, off + 0U, 257U);
+        inlineIso[off + 18U] = 0x02U; // directory
+        const auto lfi       = static_cast<uint8_t>(1U + (name.size() * 2U));
+        inlineIso[off + 19U] = lfi;
+        writeLe32(inlineIso, off + 20U, kDvdBlockSize);
+        writeLe32(inlineIso, off + 24U, 3U);
+        inlineIso[off + 38U] = 16U;
+        for(size_t i = 0; i < name.size(); ++i) {
+            inlineIso[off + 39U + (i * 2U)]     = 0U;
+            inlineIso[off + 39U + (i * 2U) + 1] = static_cast<uint8_t>(name[i]);
+        }
+        cur += 4U * ((38U + static_cast<size_t>(lfi) + 3U) / 4U);
+    }
+    writeLe32(inlineIso, feOff + 56U, static_cast<uint32_t>(cur));
+    writeLe32(inlineIso, feOff + 172U, static_cast<uint32_t>(cur));
+
+    auto inlineFs = UdfFileSystem::openBuiltinUdf(std::make_shared<MemoryStream>(inlineIso));
+    ASSERT_NE(inlineFs, nullptr);
+    EXPECT_TRUE(inlineFs->fileExists("AUDIO_TS.IFO"));
+    EXPECT_TRUE(inlineFs->fileExists("ATS_01_1.AOB"));
+
+    // Reject SACD ISO, bad logical block size, and truncated/empty streams
+    std::vector<uint8_t> sacdBuf(static_cast<size_t>(512U) * kBlockSize, 0);
+    std::memcpy(sacdBuf.data() + (static_cast<size_t>(510U) * kBlockSize), "SACDMTOC", 8);
+    EXPECT_EQ(UdfFileSystem::openBuiltinUdf(std::make_shared<MemoryStream>(sacdBuf)), nullptr);
+
+    auto badBlockSizeIso = iso;
+    writeLe32(badBlockSizeIso, (34U * kBlockSize) + 212U, 4096U);
+    EXPECT_EQ(UdfFileSystem::openBuiltinUdf(std::make_shared<MemoryStream>(badBlockSizeIso)), nullptr);
+
+    EXPECT_EQ(UdfFileSystem::openBuiltinUdf(std::make_shared<MemoryStream>(std::vector<uint8_t>(kBlockSize, 0))),
+              nullptr);
+}
+
 TEST(DiscFilterTest, PreferableModeShortTracksAndMetabaseFiltering)
 {
     const auto makeFs = [] {

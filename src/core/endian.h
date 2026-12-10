@@ -21,6 +21,25 @@ namespace dvda {
     return buf[offset];
 }
 
+[[nodiscard]] constexpr std::optional<uint16_t> readLe16(std::span<const uint8_t> buf, size_t offset) noexcept
+{
+    if(!hasBytes(buf, offset, 2)) {
+        return std::nullopt;
+    }
+    const auto lo     = static_cast<uint32_t>(buf[offset]);
+    const uint32_t hi = static_cast<uint32_t>(buf[offset + 1]) << 8U;
+    return static_cast<uint16_t>(lo | hi);
+}
+
+[[nodiscard]] constexpr std::optional<uint32_t> readLe32(std::span<const uint8_t> buf, size_t offset) noexcept
+{
+    if(!hasBytes(buf, offset, 4)) {
+        return std::nullopt;
+    }
+    return static_cast<uint32_t>(buf[offset]) | (static_cast<uint32_t>(buf[offset + 1]) << 8U)
+         | (static_cast<uint32_t>(buf[offset + 2]) << 16U) | (static_cast<uint32_t>(buf[offset + 3]) << 24U);
+}
+
 [[nodiscard]] constexpr std::optional<uint16_t> readBe16(std::span<const uint8_t> buf, size_t offset) noexcept
 {
     if(!hasBytes(buf, offset, 2)) {
