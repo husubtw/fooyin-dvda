@@ -1,11 +1,11 @@
 #include "gui/dvdaplugin.h"
 
-#include "gui/dvdasettingspage.h"
 #include "plugin/dvdadecoder.h"
 #include "plugin/dvdareader.h"
 #include "plugin/dvdasettings.h"
 
 #include <QDialog>
+#include <QPointer>
 
 using namespace Qt::StringLiterals;
 
@@ -24,13 +24,6 @@ void DvdaPlugin::initialise(const CorePluginContext& context)
     registerSettings(m_settings, this);
 }
 
-void DvdaPlugin::initialise(const GuiPluginContext& /*context*/)
-{
-    if(m_settings && !m_settingsPage) {
-        m_settingsPage = new DvdaSettingsPage(m_settings, this);
-    }
-}
-
 void DvdaPlugin::shutdown()
 {
     unregisterSettings(m_settings, this);
@@ -44,10 +37,6 @@ void DvdaPlugin::shutdown()
             }
         }
         m_trackedDialogs->clear();
-    }
-
-    if(m_settingsPage) {
-        m_settingsPage->finish();
     }
 }
 

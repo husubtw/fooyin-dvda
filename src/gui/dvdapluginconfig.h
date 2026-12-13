@@ -8,14 +8,14 @@
 #include <memory>
 #include <vector>
 
+class QCheckBox;
+class QComboBox;
 class QWidget;
 
 namespace Fooyin {
 class SettingsManager;
 
 namespace Dvda {
-class DvdaSettingsWidget;
-
 using TrackedDialogs = std::vector<QPointer<QDialog>>;
 
 class DvdaPluginConfigDialog : public QDialog
@@ -28,7 +28,16 @@ public:
     void accept() override;
 
 private:
-    DvdaSettingsWidget* m_widget;
+    void load();
+
+    SettingsManager* m_settings;
+
+    QComboBox* m_preferableMode;
+    QCheckBox* m_noDownmixes;
+    QCheckBox* m_noShortTracks;
+    QCheckBox* m_noUntaggedTracks;
+    QCheckBox* m_storeTagsWithIso;
+    QCheckBox* m_trace;
 };
 
 class DvdaPluginConfig : public PluginSettingsProvider

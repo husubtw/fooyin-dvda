@@ -104,10 +104,6 @@ target_link_libraries(dvda_logic
 set(DVDA_GUI_SOURCES
     src/gui/dvdaplugin.h
     src/gui/dvdaplugin.cpp
-    src/gui/dvdasettingswidget.h
-    src/gui/dvdasettingswidget.cpp
-    src/gui/dvdasettingspage.h
-    src/gui/dvdasettingspage.cpp
     src/gui/dvdapluginconfig.h
     src/gui/dvdapluginconfig.cpp
 )

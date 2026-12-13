@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - Verified compatibility with `fooyin 0.16.0`, `Qt 6.12`, and `FFmpeg 9.1` while maintaining `fooyin >= 0.15.1` support.
-- Headless Qt Widgets GUI test suite (`dvda_gui_tests`, run with `QT_QPA_PLATFORM=offscreen`) covering `DvdaSettingsWidget`, `DvdaSettingsPage`, `DvdaPluginConfigDialog`, and `DvdaPlugin::shutdown()` dialog cleanup.
+- Headless Qt Widgets GUI test suite (`dvda_gui_tests`, run with `QT_QPA_PLATFORM=offscreen`) covering `DvdaPluginConfigDialog`, `PluginSettingsProvider` single-instance reuse, and `DvdaPlugin::shutdown()` dialog cleanup.
 - GitHub Actions CI workflow (`.github/workflows/ci.yml`) covering Ubuntu 24.04 (`fooyin 0.16.0` Linux SDK + `.fyplugin` bundle check), Arch Linux (full `./scripts/verify.sh`), and Fedora 45.
 - GitHub Actions Release workflow (`.github/workflows/release.yml`) building and publishing `dvda-linux-x64.fyplugin` and `SHA256SUMS.txt` on `v*` tags.
 - `LICENSE_FILES LICENSE` in `create_fooyin_plugin_bundle` so packaged `.fyplugin` bundles include `licenses/LICENSE`.
@@ -17,7 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - Relaxed pkg-config minimums to `libavcodec >= 60`, `libavutil >= 58`, and `dvdread >= 6.1` (using `DVDOpenStreamAudio` on `libdvdread >= 7.0` and `DVDOpenStream2` on `6.1.x`) for Ubuntu 24.04 SDK compatibility.
 - Updated `./scripts/verify.sh` to build the `release` preset cleanly before running `ldd -r` and to run `dvda_gui_tests`.
-- Removed `QLayout::SetFixedSize` from `DvdaPluginConfigDialog` so the plugin configuration dialog respects user resizing and theme metrics.
+- Removed the **Settings → Plugins → DVD-Audio** tab (`DvdaSettingsPage`) so **DVD-Audio Settings** (`PluginConfigGuiPlugin`) serves as the sole settings UI. Open it from **Settings → Plugins → DVD-Audio → Configure** or **Settings → Playback → Decoding**.
+- Switched `DvdaPluginConfigDialog` to a modeless, resizable layout (`440px` minimum width, no `QLayout::SetFixedSize`) with `OK` and `Cancel` buttons while keeping all six `Dvda/*` settings keys and defaults.
 
 ### Fixed
 - Gated CPPM/CPRM optical device initialization on real optical backing devices (`st_dev` major `11`) so unpacked `AUDIO_TS` folders containing leftover `DVDAUDIO.MKB` files never attempt to open host SSD/HDD block devices or emit misleading `optical` group errors.

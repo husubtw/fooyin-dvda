@@ -10,7 +10,7 @@ Native Linux DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://gi
 - **Stereo downmix**: Supports DVD-Audio embedded stereo downmix coefficients when enabled.
 - **Native Linux CPPM/CPRM**: Built-in `SG_IO` / `CDROM` ioctl media key block & sector decryption for copy-protected DVD-Audio discs.
 - **Metadata & artwork**: Bidirectional `foo_input_dvda`-compatible XML v1.2 `dvda_metabase` tag and cover art read/write support (central metabase or sidecar alongside `.iso`).
-- **Settings UI**: Integrated fooyin settings page (`Preferable Mode`, `Do not load stereo downmixes`, `Do not load short tracks`, `Do not load untagged tracks`, `Store tags with ISO`, and `Trace` logging).
+- **Settings UI**: Configure options in the **DVD-Audio Settings** dialog from **Settings → Plugins → DVD-Audio → Configure** or **Settings → Playback → Decoding**.
 
 ## Build Dependencies
 
@@ -45,7 +45,7 @@ cmake --build --preset release
 install -Dm755 build-release/fyplugin_dvda.so ~/.local/lib/fooyin/plugins/fyplugin_dvda.so
 ```
 
-Restart `fooyin` and verify **DVD-Audio** is enabled under **Settings → Plugins**.
+Restart `fooyin` and verify **DVD-Audio** loads under **Settings → Plugins** (see [Settings](#settings)).
 
 ### `.fyplugin` Bundle Packaging
 
@@ -63,6 +63,21 @@ Runs `dev`, `asan`, and `release` presets, ASan/UBSan/LSan core/plugin/GUI unit 
 ```bash
 ./scripts/verify.sh
 ```
+
+## Settings
+
+Open **Settings → Plugins**, select **DVD-Audio**, and click **Configure** (or right-click and choose **Configure**). You can open **DVD-Audio Settings** from **Settings → Playback → Decoding** by configuring **DVD-Audio** there.
+
+| Section | Setting | Options | Default |
+|---|---|---|---|
+| **Input** | `Preferable Mode` | `None` / `Stereo` / `Multichannel` | `None` |
+| **Input** | `Do not load stereo downmixes` | On / Off | Off |
+| **Input** | `Do not load short tracks` | On / Off | Off |
+| **Input** | `Do not load untagged tracks` | On / Off | Off |
+| **Input** | `Store tags with ISO` | On / Off | Off |
+| **Other** | `Trace` | On / Off | Off |
+
+Track filtering changes take effect when you open or reload an album; `fooyin` does not rescan existing playlists.
 
 ## Known `fooyin 0.15.1` / `0.16.0` Host Notes
 

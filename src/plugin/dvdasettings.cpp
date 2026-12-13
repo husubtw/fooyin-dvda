@@ -83,22 +83,6 @@ void unregisterSettings(SettingsManager* settings, const QObject* subscriber)
     settings->unsubscribe<Settings::Dvda::Trace>(subscriber);
 }
 
-void resetSettings(SettingsManager* settings)
-{
-    if(!settings) {
-        return;
-    }
-
-    using namespace Settings::Dvda;
-
-    settings->reset<PreferableMode>();
-    settings->reset<NoDownmixes>();
-    settings->reset<NoShortTracks>();
-    settings->reset<NoUntaggedTracks>();
-    settings->reset<StoreTagsWithIso>();
-    settings->reset<Trace>();
-}
-
 QStringList supportedExtensions()
 {
     static const QStringList exts = {u"iso"_s, u"ifo"_s, u"aob"_s, u"mlp"_s, u"thd"_s};

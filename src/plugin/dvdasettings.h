@@ -41,7 +41,6 @@ inline constexpr auto SubsongIdProperty = "_DVDA_SUBSONG_ID";
 
 void registerSettings(SettingsManager* settings, const QObject* subscriber = nullptr);
 void unregisterSettings(SettingsManager* settings, const QObject* subscriber);
-void resetSettings(SettingsManager* settings);
 void applyTraceSetting(bool enabled);
 
 [[nodiscard]] QStringList supportedExtensions();

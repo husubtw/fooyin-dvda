@@ -1,9 +1,8 @@
 #include "gui/dvdaplugin.h"
 #include "gui/dvdapluginconfig.h"
-#include "gui/dvdasettingspage.h"
-#include "gui/dvdasettingswidget.h"
 #include "plugin/dvdasettings.h"
 
+#include <gui/plugins/guiplugin.h>
 #include <utils/settings/settingsmanager.h>
 
 #include <QApplication>
@@ -11,9 +10,11 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QGroupBox>
+#include <QLabel>
 #include <QLayout>
+#include <QMargins>
 #include <QPointer>
-#include <QPushButton>
 #include <QStandardPaths>
 #include <QtGlobal>
 
@@ -26,6 +27,7 @@
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 using namespace Qt::StringLiterals;
 
@@ -74,6 +76,17 @@ void ensureQApplication()
     (void)qapp;
 }
 
+std::vector<DvdaPluginConfigDialog*> findTopLevelConfigDialogs()
+{
+    std::vector<DvdaPluginConfigDialog*> dialogs;
+    for(QWidget* topLevel : QApplication::topLevelWidgets()) {
+        if(auto* dlg = qobject_cast<DvdaPluginConfigDialog*>(topLevel)) {
+            dialogs.push_back(dlg);
+        }
+    }
+    return dialogs;
+}
+
 class DvdaGuiTest : public ::testing::Test
 {
 protected:
@@ -107,7 +120,71 @@ protected:
     std::unique_ptr<SettingsManager> m_settings;
 };
 
-TEST_F(DvdaGuiTest, SettingsWidgetLoadApplyLoadDefaultsAndReset)
+TEST_F(DvdaGuiTest, ConfigDialogControlsLayoutAndButtons)
+{
+    const DvdaPluginConfigDialog dialog(m_settings.get());
+
+    EXPECT_EQ(dialog.windowTitle(), u"DVD-Audio Settings"_s);
+    EXPECT_FALSE(dialog.isModal());
+    EXPECT_EQ(dialog.minimumWidth(), 440);
+
+    ASSERT_NE(dialog.layout(), nullptr);
+    EXPECT_NE(dialog.layout()->sizeConstraint(), QLayout::SetFixedSize);
+    const QMargins margins = dialog.layout()->contentsMargins();
+    EXPECT_GT(margins.left(), 0);
+    EXPECT_GT(margins.top(), 0);
+    EXPECT_GT(margins.right(), 0);
+    EXPECT_GT(margins.bottom(), 0);
+
+    const auto groups = dialog.findChildren<QGroupBox*>();
+    ASSERT_EQ(groups.size(), 2);
+    EXPECT_EQ(groups[0]->title(), u"Input"_s);
+    EXPECT_EQ(groups[1]->title(), u"Other"_s);
+
+    auto* modeCombo = dialog.findChild<QComboBox*>();
+    ASSERT_NE(modeCombo, nullptr);
+    ASSERT_EQ(modeCombo->count(), 3);
+    EXPECT_EQ(modeCombo->itemText(0), u"None"_s);
+    EXPECT_EQ(modeCombo->itemData(0).toInt(), 0);
+    EXPECT_EQ(modeCombo->itemText(1), u"Stereo"_s);
+    EXPECT_EQ(modeCombo->itemData(1).toInt(), 1);
+    EXPECT_EQ(modeCombo->itemText(2), u"Multichannel"_s);
+    EXPECT_EQ(modeCombo->itemData(2).toInt(), 2);
+
+    const auto checkboxes = dialog.findChildren<QCheckBox*>();
+    ASSERT_EQ(checkboxes.size(), 5);
+    EXPECT_EQ(checkboxes[0]->text(), u"Do not load stereo downmixes"_s);
+    EXPECT_EQ(checkboxes[1]->text(), u"Do not load short tracks"_s);
+    EXPECT_EQ(checkboxes[2]->text(), u"Do not load untagged tracks"_s);
+    EXPECT_EQ(checkboxes[3]->text(), u"Store tags with ISO"_s);
+    EXPECT_EQ(checkboxes[4]->text(), u"Trace"_s);
+
+    const auto labels = dialog.findChildren<QLabel*>();
+    bool foundModeLabel{false};
+    bool foundReloadNote{false};
+    const QString expectedNote
+        = u"Note: Track filtering changes apply when albums are newly opened or reloaded (existing playlists are not "
+          u"rescanned automatically)."_s;
+    for(const QLabel* label : labels) {
+        if(label->text() == u"Preferable Mode:"_s) {
+            foundModeLabel = true;
+        }
+        if(label->text() == expectedNote) {
+            foundReloadNote = true;
+            EXPECT_TRUE(label->wordWrap());
+        }
+    }
+    EXPECT_TRUE(foundModeLabel);
+    EXPECT_TRUE(foundReloadNote);
+
+    auto* buttons = dialog.findChild<QDialogButtonBox*>();
+    ASSERT_NE(buttons, nullptr);
+    EXPECT_NE(buttons->button(QDialogButtonBox::Ok), nullptr);
+    EXPECT_NE(buttons->button(QDialogButtonBox::Cancel), nullptr);
+    EXPECT_EQ(buttons->button(QDialogButtonBox::Reset), nullptr);
+}
+
+TEST_F(DvdaGuiTest, ConfigDialogLoadRejectAndAcceptPersistence)
 {
     using namespace Settings::Dvda;
 
@@ -116,12 +193,12 @@ TEST_F(DvdaGuiTest, SettingsWidgetLoadApplyLoadDefaultsAndReset)
     m_settings->set<NoShortTracks>(true);
     m_settings->set<NoUntaggedTracks>(false);
     m_settings->set<StoreTagsWithIso>(true);
-    m_settings->set<Trace>(true);
+    m_settings->set<Trace>(false);
 
-    DvdaSettingsWidget widget(m_settings.get());
-    auto* modeCombo = widget.findChild<QComboBox*>();
+    DvdaPluginConfigDialog dialog(m_settings.get());
+    auto* modeCombo = dialog.findChild<QComboBox*>();
     ASSERT_NE(modeCombo, nullptr);
-    const auto checkboxes = widget.findChildren<QCheckBox*>();
+    const auto checkboxes = dialog.findChildren<QCheckBox*>();
     ASSERT_EQ(checkboxes.size(), 5);
 
     EXPECT_EQ(modeCombo->currentData().toInt(), 2);
@@ -129,103 +206,53 @@ TEST_F(DvdaGuiTest, SettingsWidgetLoadApplyLoadDefaultsAndReset)
     EXPECT_TRUE(checkboxes[1]->isChecked());
     EXPECT_FALSE(checkboxes[2]->isChecked());
     EXPECT_TRUE(checkboxes[3]->isChecked());
-    EXPECT_TRUE(checkboxes[4]->isChecked());
+    EXPECT_FALSE(checkboxes[4]->isChecked());
 
-    // loadDefaults() updates UI controls only, leaving SettingsManager unchanged until apply().
-    widget.loadDefaults();
-    EXPECT_EQ(modeCombo->currentData().toInt(), 0);
-    for(const QCheckBox* box : checkboxes) {
-        EXPECT_FALSE(box->isChecked());
-    }
+    // Mutate UI controls and reject() -> SettingsManager must remain unchanged.
+    modeCombo->setCurrentIndex(modeCombo->findData(1));
+    checkboxes[0]->setChecked(false);
+    checkboxes[1]->setChecked(false);
+    checkboxes[2]->setChecked(true);
+    checkboxes[3]->setChecked(false);
+    checkboxes[4]->setChecked(true);
+    dialog.reject();
+
     EXPECT_EQ(m_settings->value<PreferableMode>(), 2);
     EXPECT_TRUE(m_settings->value<NoDownmixes>());
+    EXPECT_TRUE(m_settings->value<NoShortTracks>());
+    EXPECT_FALSE(m_settings->value<NoUntaggedTracks>());
+    EXPECT_TRUE(m_settings->value<StoreTagsWithIso>());
+    EXPECT_FALSE(m_settings->value<Trace>());
 
-    // Modify UI controls and apply() -> SettingsManager persists changes.
-    modeCombo->setCurrentIndex(modeCombo->findData(1));
-    checkboxes[2]->setChecked(true); // NoUntaggedTracks
-    widget.apply();
+    // Accept persists the edited controls and updates the live Trace subscriber.
+    dialog.accept();
+
     EXPECT_EQ(m_settings->value<PreferableMode>(), 1);
     EXPECT_FALSE(m_settings->value<NoDownmixes>());
     EXPECT_FALSE(m_settings->value<NoShortTracks>());
     EXPECT_TRUE(m_settings->value<NoUntaggedTracks>());
     EXPECT_FALSE(m_settings->value<StoreTagsWithIso>());
-    EXPECT_FALSE(m_settings->value<Trace>());
+    EXPECT_TRUE(m_settings->value<Trace>());
+    EXPECT_TRUE(DVDA().isDebugEnabled());
 
-    // reset() resets SettingsManager keys to defaults and reloads UI.
-    widget.reset();
-    EXPECT_EQ(m_settings->value<PreferableMode>(), 0);
-    EXPECT_FALSE(m_settings->value<NoUntaggedTracks>());
-    EXPECT_EQ(modeCombo->currentData().toInt(), 0);
-    EXPECT_FALSE(checkboxes[2]->isChecked());
+    // Null SettingsManager is handled safely.
+    DvdaPluginConfigDialog nullSettingsDialog(nullptr);
+    nullSettingsDialog.accept();
 }
 
-TEST_F(DvdaGuiTest, SettingsPageMetadataAndLifecycle)
-{
-    using namespace Settings::Dvda;
-
-    DvdaSettingsPage page(m_settings.get());
-    EXPECT_EQ(page.id(), Id{"Fooyin.Page.Plugins.Dvda"});
-    EXPECT_EQ(page.name(), u"DVD-Audio"_s);
-    EXPECT_EQ(page.category(), QStringList{u"Plugins"_s});
-
-    QWidget* pageWidget = page.widget();
-    ASSERT_NE(pageWidget, nullptr);
-    auto* modeCombo = pageWidget->findChild<QComboBox*>();
-    ASSERT_NE(modeCombo, nullptr);
-
-    modeCombo->setCurrentIndex(modeCombo->findData(2));
-    page.apply();
-    EXPECT_EQ(m_settings->value<PreferableMode>(), 2);
-
-    page.reset();
-    EXPECT_EQ(m_settings->value<PreferableMode>(), 0);
-    EXPECT_EQ(modeCombo->currentData().toInt(), 0);
-
-    page.finish();
-}
-
-TEST_F(DvdaGuiTest, ConfigDialogResizableResetCancelAndAccept)
-{
-    using namespace Settings::Dvda;
-
-    m_settings->set<PreferableMode>(2);
-    m_settings->set<StoreTagsWithIso>(true);
-
-    DvdaPluginConfigDialog dialog(m_settings.get());
-    ASSERT_NE(dialog.layout(), nullptr);
-    EXPECT_NE(dialog.layout()->sizeConstraint(), QLayout::SetFixedSize);
-
-    auto* buttons = dialog.findChild<QDialogButtonBox*>();
-    ASSERT_NE(buttons, nullptr);
-    auto* resetBtn = buttons->button(QDialogButtonBox::Reset);
-    ASSERT_NE(resetBtn, nullptr);
-
-    // Clicking Reset resets UI controls without mutating SettingsManager when dialog is rejected.
-    resetBtn->click();
-    dialog.reject();
-    EXPECT_EQ(m_settings->value<PreferableMode>(), 2);
-    EXPECT_TRUE(m_settings->value<StoreTagsWithIso>());
-
-    // Clicking Reset followed by accept() persists defaults.
-    resetBtn->click();
-    dialog.accept();
-    EXPECT_EQ(m_settings->value<PreferableMode>(), 0);
-    EXPECT_FALSE(m_settings->value<StoreTagsWithIso>());
-}
-
-TEST_F(DvdaGuiTest, PluginInitialiseInputCreatorAndShutdownTrackedDialogs)
+TEST_F(DvdaGuiTest, PluginInitialiseSingleInstanceDialogAndShutdownCleanup)
 {
     const QString pluginIni = QString::fromStdString((m_tempDir / "plugin_init_test.conf").string());
     SettingsManager pluginSettings(pluginIni);
 
     DvdaPlugin plugin;
 
+    EXPECT_EQ(qobject_cast<GuiPlugin*>(&plugin), nullptr);
+    EXPECT_NE(qobject_cast<PluginConfigGuiPlugin*>(&plugin), nullptr);
+
     auto coreCtx            = makeNullConstructedContext<CorePluginContext>();
     coreCtx.settingsManager = &pluginSettings;
     plugin.initialise(coreCtx);
-
-    const auto guiCtx = makeNullConstructedContext<GuiPluginContext>();
-    plugin.initialise(guiCtx);
 
     EXPECT_EQ(pluginSettings.value<Settings::Dvda::PreferableMode>(), 0);
     EXPECT_FALSE(pluginSettings.value<Settings::Dvda::NoDownmixes>());
@@ -237,21 +264,24 @@ TEST_F(DvdaGuiTest, PluginInitialiseInputCreatorAndShutdownTrackedDialogs)
     EXPECT_NE(creator.reader(), nullptr);
     EXPECT_NE(creator.decoder(), nullptr);
 
-    // Open a tracked settings dialog via PluginSettingsProvider and verify shutdown() cleanly tears it down
+    // PluginSettingsProvider enforces a single modeless dialog instance and shutdown() cleanly tears it down
     // without leaving a live dialog or double-freeing under Qt::WA_DeleteOnClose.
     auto provider = plugin.settingsProvider();
     ASSERT_NE(provider, nullptr);
     provider->showSettings(nullptr);
 
-    QPointer<DvdaPluginConfigDialog> liveDialog;
-    for(QWidget* topLevel : QApplication::topLevelWidgets()) {
-        if(auto* dlg = qobject_cast<DvdaPluginConfigDialog*>(topLevel)) {
-            liveDialog = dlg;
-            break;
-        }
-    }
+    const auto dialogsAfterFirstShow = findTopLevelConfigDialogs();
+    ASSERT_EQ(dialogsAfterFirstShow.size(), 1U);
+    const QPointer<DvdaPluginConfigDialog> liveDialog = dialogsAfterFirstShow.front();
     ASSERT_FALSE(liveDialog.isNull());
+    EXPECT_FALSE(liveDialog->isModal());
     EXPECT_TRUE(liveDialog->testAttribute(Qt::WA_DeleteOnClose));
+
+    // Calling showSettings() while open reuses the existing dialog instance.
+    provider->showSettings(nullptr);
+    const auto dialogsAfterSecondShow = findTopLevelConfigDialogs();
+    ASSERT_EQ(dialogsAfterSecondShow.size(), 1U);
+    EXPECT_EQ(dialogsAfterSecondShow.front(), liveDialog.data());
 
     plugin.shutdown();
     QCoreApplication::processEvents();
