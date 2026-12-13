@@ -10,8 +10,8 @@ permissions:
   contents: write
 
 env:
-  FOOYIN_SDK_VERSION: 0.16.0
-  FOOYIN_SDK_URL: https://github.com/fooyin/fooyin/releases/download/v0.16.0/fooyin-sdk-0.16.0-linux-x64-qt6.4.tar.xz
+  FOOYIN_SDK_VERSION: '0.16.0'
+  FOOYIN_QT_VERSION: '6.4'
   FOOYIN_SDK_SHA256: 4387040034e5dfb99c2bb3b91673b63974a27cf9f9011992da39b6d619fa32e0
 
 jobs:
@@ -52,8 +52,9 @@ jobs:
 
       - name: Download and verify fooyin SDK
         run: |
+          SDK_URL="https://github.com/fooyin/fooyin/releases/download/v${FOOYIN_SDK_VERSION}/fooyin-sdk-${FOOYIN_SDK_VERSION}-linux-x64-qt${FOOYIN_QT_VERSION}.tar.xz"
           mkdir -p "${RUNNER_TEMP}/fooyin-sdk"
-          curl -fsSL "${FOOYIN_SDK_URL}" -o "${RUNNER_TEMP}/fooyin-sdk.tar.xz"
+          curl -fsSL "${SDK_URL}" -o "${RUNNER_TEMP}/fooyin-sdk.tar.xz"
           echo "${FOOYIN_SDK_SHA256}  ${RUNNER_TEMP}/fooyin-sdk.tar.xz" | sha256sum -c -
           tar -xJf "${RUNNER_TEMP}/fooyin-sdk.tar.xz" -C "${RUNNER_TEMP}/fooyin-sdk" --strip-components=1
 
@@ -77,11 +78,12 @@ jobs:
 
       - name: Verify bundle contents and linkage
         run: |
-          BUNDLE="build-bundle/dvda-linux-x64.fyplugin"
+          BUNDLE="build-bundle/fooyin-dvda-linux-x64.fyplugin"
           BUNDLE_LIST="$(unzip -l "${BUNDLE}")"
           printf '%s\n' "${BUNDLE_LIST}"
-          printf '%s\n' "${BUNDLE_LIST}" | grep -q 'linux-x64/fyplugin_dvda.so'
-          printf '%s\n' "${BUNDLE_LIST}" | grep -q 'licenses/LICENSE'
+          printf '%s\n' "${BUNDLE_LIST}" | grep -qE '[[:space:]]linux-x64/fyplugin_dvda\.so$'
+          printf '%s\n' "${BUNDLE_LIST}" | grep -qE '[[:space:]]README\.md$'
+          printf '%s\n' "${BUNDLE_LIST}" | grep -qE '[[:space:]]licenses/LICENSE$'
           LDD_OUT="$(LD_LIBRARY_PATH="${RUNNER_TEMP}/fooyin-sdk/lib/fooyin" ldd -r build-bundle/fyplugin_dvda.so 2>&1)" \
             || { printf '%s\n' "${LDD_OUT}" >&2; exit 1; }
           if printf '%s\n' "${LDD_OUT}" | grep -Eq 'not found|undefined symbol'; then
@@ -92,28 +94,34 @@ jobs:
       - name: Prepare release assets
         run: |
           mkdir -p dist
-          cp build-bundle/dvda-linux-x64.fyplugin dist/
-          (cd dist && sha256sum dvda-linux-x64.fyplugin > SHA256SUMS.txt)
+          SAFE_REF="${GITHUB_REF_NAME//\//-}"
+          ASSET_NAME="fooyin-dvda-${SAFE_REF}-ubuntu24.04-fooyin${FOOYIN_SDK_VERSION}-qt${FOOYIN_QT_VERSION}-x64.fyplugin"
+          cp build-bundle/fooyin-dvda-linux-x64.fyplugin "dist/${ASSET_NAME}"
+          (cd dist && sha256sum "${ASSET_NAME}" > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Upload bundle artifact
         uses: actions/upload-artifact@v6
         with:
-          name: dvda-linux-x64-bundle
+          name: fooyin-dvda-linux-x64-bundle
           path: |
-            dist/dvda-linux-x64.fyplugin
+            dist/*.fyplugin
             dist/SHA256SUMS.txt
 
-      - name: Extract changelog notes
+      - name: Prepare release notes
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          awk -v ver="${VERSION}" '
-            index($0, "## [" ver "]") == 1 { start=1; next }
-            /^## \[/ && start { exit }
-            start { print }
-          ' CHANGELOG.md > dist/RELEASE_NOTES.md || true
-          grep -q '[^[:space:]]' dist/RELEASE_NOTES.md || rm -f dist/RELEASE_NOTES.md
+          {
+            printf '> [!IMPORTANT]\n'
+            printf '> **ABI Compatibility Notice:** The attached `.fyplugin` bundle targets **Ubuntu 24.04 / fooyin %s / Qt %s (`x86_64`)** only. It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems using the [README](%s/%s#install).\n\n' \
+              "${FOOYIN_SDK_VERSION}" "${FOOYIN_QT_VERSION}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}"
+            awk -v ver="${VERSION}" '
+              index($0, "## [" ver "]") == 1 { start=1; next }
+              /^(## \[|\[[^]]+\]:)/ && start { exit }
+              start { print }
+            ' CHANGELOG.md || true
+          } > dist/RELEASE_NOTES.md
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -121,8 +129,8 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
-          body_path: ${{ hashFiles('dist/RELEASE_NOTES.md') != '' && 'dist/RELEASE_NOTES.md' || '' }}
+          body_path: dist/RELEASE_NOTES.md
           generate_release_notes: true
           files: |
-            dist/dvda-linux-x64.fyplugin
+            dist/*.fyplugin
             dist/SHA256SUMS.txt

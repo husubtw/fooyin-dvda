@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug or crash in fooyin-dvda
+labels: ["bug"]
+body:
+  - type: input
+    id: fooyin-version
+    attributes:
+      label: Fooyin version
+      placeholder: e.g. 0.16.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS / Distribution
+      placeholder: e.g. Arch Linux, Fedora 45, Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: input
+    id: audio-format
+    attributes:
+      label: Media / audio format(s)
+      placeholder: e.g. DVD-Audio .iso (MLP 24-bit/96kHz 5.1), AUDIO_TS.IFO (LPCM), .aob, .mlp, .thd
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to trigger the issue, including expected vs actual behavior and relevant DVD-Audio settings.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / crash output
+      description: Relevant terminal output (with Trace enabled or QT_LOGGING_RULES="fy.dvda.debug=true") or backtrace.
+      render: text
+    validations:
+      required: false

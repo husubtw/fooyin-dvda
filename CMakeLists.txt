@@ -141,7 +141,12 @@ if(NOT CMAKE_SKIP_INSTALL_RULES)
 endif()
 
 if(DVDA_BUILD_BUNDLE)
-    create_fooyin_plugin_bundle(dvda NAME dvda LICENSE_FILES LICENSE)
+    create_fooyin_plugin_bundle(
+        dvda
+        NAME fooyin-dvda
+        FILES README.md
+        LICENSE_FILES LICENSE
+    )
 endif()
 
 if(DVDA_BUILD_TESTS)
