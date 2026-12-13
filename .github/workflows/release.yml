@@ -114,8 +114,10 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           {
             printf '> [!IMPORTANT]\n'
-            printf '> **ABI Compatibility Notice:** The attached `.fyplugin` bundle targets **Ubuntu 24.04 / fooyin %s / Qt %s (`x86_64`)** only. It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems using the [README](%s/%s#install).\n\n' \
+            printf '> **ABI Compatibility Notice:** The attached `.fyplugin` bundle targets **Ubuntu 24.04 / fooyin %s SDK / Qt %s (`x86_64`)**. It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems using the [README](%s/%s#install).\n' \
               "${FOOYIN_SDK_VERSION}" "${FOOYIN_QT_VERSION}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}"
+            printf '>\n'
+            printf '> **Fooyin compatibility:** The bundle built against the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) works on both fooyin `0.16.0` and `0.16.1`.\n\n'
             awk -v ver="${VERSION}" '
               index($0, "## [" ver "]") == 1 { start=1; next }
               /^(## \[|\[[^]]+\]:)/ && start { exit }

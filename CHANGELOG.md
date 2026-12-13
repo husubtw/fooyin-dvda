@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 - Verified compatibility with `fooyin 0.16.0`, `Qt 6.12`, and `FFmpeg 9.1` while maintaining `fooyin >= 0.15.1` support.
 - Headless Qt Widgets GUI test suite (`dvda_gui_tests`, run with `QT_QPA_PLATFORM=offscreen`) covering `DvdaPluginConfigDialog`, `PluginSettingsProvider` single-instance reuse, and `DvdaPlugin::shutdown()` dialog cleanup.
@@ -46,5 +48,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Bidirectional `foo_input_dvda`-compatible XML v1.2 `dvda_metabase` tag and cover art storage.
 - Integrated fooyin settings page and plugin configuration dialog.
 
-[Unreleased]: https://github.com/husubtw/fooyin-dvda/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/husubtw/fooyin-dvda/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/husubtw/fooyin-dvda/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/husubtw/fooyin-dvda/releases/tag/v0.1.0

@@ -20,7 +20,7 @@ DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooy
 
 - **Tested platforms:** Linux with fooyin `0.15.1` and `0.16.0` (Arch Linux, Fedora 45, Ubuntu 24.04 SDK).
 - **Plugin ABI:** Native C++ binaries bind to the fooyin plugin IID and Qt 6 ABI. Rebuild or reinstall after fooyin upgrades.
-- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 / fooyin `0.16.0` / Qt `6.4` (`x86_64`) only. Build from source on Arch Linux, Fedora, or Flatpak.
+- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 (`x86_64`) with Qt `6.4` and the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`). These `fooyin0.16.0` SDK bundles work on both fooyin `0.16.0` and `0.16.1`. Build from source on Arch Linux, Fedora, or Flatpak.
 - **Build dependencies:** C++23 compiler (GCC or Clang), CMake `>= 3.21`, Ninja, `pkg-config`, Qt 6 (`qt6-base >= 6.4`), fooyin `>= 0.15.1` headers/SDK, FFmpeg (`libavcodec >= 60`, `libavutil >= 58`, tested up to FFmpeg `9.1`), `libdvdread >= 6.1` (`DVDOpenStreamAudio` on `>= 7.0`, `DVDOpenStream2` plus built-in UDF 1.02 fallback on `6.1.x`), and `pugixml`. Fedora `ffmpeg-free` packages build the plugin; MLP-encoder CLI tests require full FFmpeg.
 - **Optional verification tools:** `clang` (`clang++`), `gtest`, `clang-format`, `clang-tidy`, and `python3` for `./scripts/verify.sh`.
 
@@ -38,7 +38,7 @@ DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooy
 ### Prebuilt `.fyplugin` (Ubuntu 24.04 x64)
 
 > [!IMPORTANT]
-> The release `.fyplugin` targets Ubuntu 24.04 / fooyin `0.16.0` / Qt `6.4` (`x86_64`) only. It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems.
+> The release `.fyplugin` targets Ubuntu 24.04 (`x86_64`) with Qt `6.4` and the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`). These `fooyin0.16.0` SDK bundles work on both fooyin `0.16.0` and `0.16.1`. They do not load on Arch Linux, Fedora, or Flatpak; build from source on those systems.
 
 1. Download `fooyin-dvda-<tag>-ubuntu24.04-fooyin0.16.0-qt6.4-x64.fyplugin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/husubtw/fooyin-dvda/releases).
 2. Verify the checksum: `sha256sum -c SHA256SUMS.txt`
