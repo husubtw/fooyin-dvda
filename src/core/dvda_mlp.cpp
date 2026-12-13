@@ -25,6 +25,24 @@ constexpr uint16_t kMlpCrc16Poly   = 0x002DU;
 constexpr size_t kAvgBitrateWindow = 256U;
 constexpr uint8_t kMlpQuants[16]   = {16, 20, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
+// Compile-time verification that kTrueHdTable.avRanks matches FFmpeg's canonical AVChannel ordinals.
+static_assert(kTrueHdTable[0].avRanks[0] == AV_CHAN_FRONT_LEFT && kTrueHdTable[0].avRanks[1] == AV_CHAN_FRONT_RIGHT);
+static_assert(kTrueHdTable[1].avRanks[0] == AV_CHAN_FRONT_CENTER);
+static_assert(kTrueHdTable[2].avRanks[0] == AV_CHAN_LOW_FREQUENCY);
+static_assert(kTrueHdTable[3].avRanks[0] == AV_CHAN_SIDE_LEFT && kTrueHdTable[3].avRanks[1] == AV_CHAN_SIDE_RIGHT);
+static_assert(kTrueHdTable[4].avRanks[0] == AV_CHAN_TOP_FRONT_LEFT
+              && kTrueHdTable[4].avRanks[1] == AV_CHAN_TOP_FRONT_RIGHT);
+static_assert(kTrueHdTable[5].avRanks[0] == AV_CHAN_FRONT_LEFT_OF_CENTER
+              && kTrueHdTable[5].avRanks[1] == AV_CHAN_FRONT_RIGHT_OF_CENTER);
+static_assert(kTrueHdTable[6].avRanks[0] == AV_CHAN_BACK_LEFT && kTrueHdTable[6].avRanks[1] == AV_CHAN_BACK_RIGHT);
+static_assert(kTrueHdTable[7].avRanks[0] == AV_CHAN_BACK_CENTER);
+static_assert(kTrueHdTable[8].avRanks[0] == AV_CHAN_TOP_CENTER);
+static_assert(kTrueHdTable[9].avRanks[0] == AV_CHAN_SURROUND_DIRECT_LEFT
+              && kTrueHdTable[9].avRanks[1] == AV_CHAN_SURROUND_DIRECT_RIGHT);
+static_assert(kTrueHdTable[10].avRanks[0] == AV_CHAN_WIDE_LEFT && kTrueHdTable[10].avRanks[1] == AV_CHAN_WIDE_RIGHT);
+static_assert(kTrueHdTable[11].avRanks[0] == AV_CHAN_TOP_FRONT_CENTER);
+static_assert(kTrueHdTable[12].avRanks[0] == AV_CHAN_LOW_FREQUENCY_2);
+
 constexpr uint32_t mlpSampleRate(uint8_t code) noexcept
 {
     if(code == 0x0FU) {

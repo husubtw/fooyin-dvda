@@ -1,6 +1,7 @@
 #include "core/dvda_cpxm.h"
 #include "core/dvda_disc.h"
 #include "core/dvda_media.h"
+#include "core/dvda_mlp.h"
 #include "core/endian.h"
 
 #include <gtest/gtest.h>
@@ -224,10 +225,40 @@ void encryptCppmSector(std::span<uint8_t, kDvdBlockSize> sector, CppmKeys keys)
 void encryptCprmSector(std::span<uint8_t, kDvdBlockSize> sector, uint64_t vrKt, uint8_t apstb)
 {
     constexpr uint64_t kMask56 = 0x00FFFFFFFFFFFFFFULL;
-    const uint64_t kI          = vrKt + static_cast<uint64_t>(apstb);
+    const uint64_t kI          = (vrKt + static_cast<uint64_t>(apstb)) & kMask56;
     const uint64_t dTkc        = *readBe64(sector, 84U);
-    const uint64_t kC          = c2G(kI, C2Key{dTkc}) & kMask56;
+    const uint64_t kC          = c2G(dTkc, C2Key{kI}) & kMask56;
     c2Ecbc(sector.subspan(kCpxmHeaderSize, kCpxmEncryptedSize), C2Key{kC});
+}
+
+std::array<uint8_t, 32> buildValidMlpMajorSyncAu()
+{
+    std::array<uint8_t, 32> au{};
+    au[1]        = 0x20U; // AU length = 32 words (64 bytes)
+    au[4]        = 0xF8U;
+    au[5]        = 0x72U;
+    au[6]        = 0x6FU;
+    au[7]        = 0xBBU; // MLP major sync
+    au[8]        = 0x20U; // g1=24-bit, g2=16-bit
+    au[9]        = 0x00U; // g1=48 kHz, g2=48 kHz
+    au[11]       = 0x01U; // ch_arr=1 (stereo)
+    au[18]       = 0x80U; // is_vbr=1
+    au[20]       = 0x10U; // num_substreams=1
+    const auto c = computeMlpChecksum16(std::span<const uint8_t>(au.data() + 4U, 26U));
+    au[30]       = static_cast<uint8_t>((static_cast<uint32_t>(c) >> 8U) & 0xFFU);
+    au[31]       = static_cast<uint8_t>(c & 0xFFU);
+    return au;
+}
+
+std::array<uint8_t, kDvdBlockSize> buildMpegVideoSector(uint8_t scramblingBits)
+{
+    auto sec = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x00U, .scramblingBits = scramblingBits});
+    sec[14 + 3U]               = 0xE0U; // MPEG-2 video PES stream_id
+    sec[kCpxmHeaderSize + 12U] = 0x00U;
+    sec[kCpxmHeaderSize + 13U] = 0x00U;
+    sec[kCpxmHeaderSize + 14U] = 0x01U;
+    sec[kCpxmHeaderSize + 15U] = 0xB3U; // Sequence header start code
+    return sec;
 }
 
 class MockOpticalOps final : public OpticalDeviceOps
@@ -757,49 +788,199 @@ TEST(CpxmBlockDecryptTest, CppmDecryptAndPreserveCciBehavior)
     EXPECT_FALSE(ctx.decryptBlocks(badSpan, true));
 }
 
-TEST(CpxmBlockDecryptTest, CprmDecryptDiscoversApstbAndIsThreadSafe)
+TEST(CpxmBlockDecryptTest, CprmDecryptHandlesAudioSectorsApstbDiscoveryAndIsThreadSafe)
 {
     constexpr uint64_t kVrKt = 0x0044332211AABBCCULL;
     constexpr uint8_t kApstb = 0x2AU;
-    auto plain               = buildPs1Sector(
-        Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x5CU, .scramblingBits = 0x30U, .packStuffing = 0U});
-    plain[kCpxmHeaderSize + 10U] = 0x00U;
-    plain[kCpxmHeaderSize + 11U] = 0x00U;
-    plain[kCpxmHeaderSize + 12U] = 0x01U;
-    plain[kCpxmHeaderSize + 13U] = 0xB3U;
 
-    auto encrypted = plain;
-    encryptCprmSector(encrypted, kVrKt, kApstb);
+    // 1. DVD-Audio LPCM sector (0xBD/0xA0) with NO MPEG-2 video start codes anywhere in payload must decrypt cleanly.
+    {
+        const auto plainLpcm = buildPs1Sector(
+            Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x5CU, .scramblingBits = 0x30U, .packStuffing = 0U});
+        auto encLpcm = plainLpcm;
+        encryptCprmSector(encLpcm, kVrKt, kApstb);
+
+        CpxmContext ctx;
+        ctx.configureCprmForTesting(
+            CprmKeys{.idMedia = 1U, .mediaKey = 2U, .vrKte = 3U, .vrKt = kVrKt, .initialApstb = kApstb});
+
+        ASSERT_TRUE(ctx.decryptBlocks(encLpcm, false));
+        EXPECT_FALSE(isSectorPesScrambled(encLpcm));
+        EXPECT_EQ(encLpcm[14U + 9U + 12U], 0x00U);
+        EXPECT_EQ(std::memcmp(encLpcm.data() + kCpxmHeaderSize, plainLpcm.data() + kCpxmHeaderSize, kCpxmEncryptedSize),
+                  0);
+    }
+
+    // 2. DVD-Audio MLP sector (0xBD/0xA1) with CRC-16-validated major sync discovers APSTB from 0,
+    //    then decrypts both major-sync and minor-AU-only MLP sectors concurrently.
+    {
+        auto plainMlpMajor = buildPs1Sector(
+            Ps1SectorSpec{.subStreamId = 0xA1U, .cciByte = 0x5CU, .scramblingBits = 0x30U, .packStuffing = 0U});
+        const auto majorSync = buildValidMlpMajorSyncAu();
+        std::memcpy(plainMlpMajor.data() + kCpxmHeaderSize + 16U, majorSync.data(), majorSync.size());
+
+        auto encryptedMajor = plainMlpMajor;
+        encryptCprmSector(encryptedMajor, kVrKt, kApstb);
+
+        const auto plainMlpMinor = buildPs1Sector(
+            Ps1SectorSpec{.subStreamId = 0xA1U, .cciByte = 0x44U, .scramblingBits = 0x30U, .packStuffing = 0U});
+        auto encryptedMinor = plainMlpMinor;
+        encryptCprmSector(encryptedMinor, kVrKt, kApstb);
+
+        CpxmContext ctx;
+        ctx.configureCprmForTesting(
+            CprmKeys{.idMedia = 1U, .mediaKey = 2U, .vrKte = 3U, .vrKt = kVrKt, .initialApstb = 0U});
+
+        auto decrypted = encryptedMajor;
+        ASSERT_TRUE(ctx.decryptBlocks(decrypted, false));
+        EXPECT_EQ(ctx.cachedApstb(), kApstb);
+        EXPECT_FALSE(isSectorPesScrambled(decrypted));
+        EXPECT_EQ(decrypted[14U + 9U + 8U], 0x00U);
+        EXPECT_EQ(
+            std::memcmp(decrypted.data() + kCpxmHeaderSize, plainMlpMajor.data() + kCpxmHeaderSize, kCpxmEncryptedSize),
+            0);
+
+        auto decryptedMinor = encryptedMinor;
+        ASSERT_TRUE(ctx.decryptBlocks(decryptedMinor, true));
+        EXPECT_FALSE(isSectorPesScrambled(decryptedMinor));
+        EXPECT_EQ(decryptedMinor[14U + 9U + 8U], 0x44U);
+        EXPECT_EQ(std::memcmp(decryptedMinor.data() + kCpxmHeaderSize, plainMlpMinor.data() + kCpxmHeaderSize,
+                              kCpxmEncryptedSize),
+                  0);
+
+        std::array<std::thread, 4> threads;
+        std::array<bool, 4> results{};
+        for(size_t t = 0; t < threads.size(); ++t) {
+            threads[t] = std::thread([&, t] {
+                auto local    = ((t % 2U) == 0U) ? encryptedMajor : encryptedMinor;
+                const auto& p = ((t % 2U) == 0U) ? plainMlpMajor : plainMlpMinor;
+                const bool ok = ctx.decryptBlocks(local, true);
+                results[t]
+                    = ok
+                   && (std::memcmp(local.data() + kCpxmHeaderSize, p.data() + kCpxmHeaderSize, kCpxmEncryptedSize)
+                       == 0);
+            });
+        }
+        for(auto& th : threads) {
+            th.join();
+        }
+        for(const bool ok : results) {
+            EXPECT_TRUE(ok);
+        }
+    }
+
+    // 3. Concurrent APSTB discovery starting from unconfirmed (initialApstb = 0) and major sync at offset 124
+    //    (placing F8 72 6F BB at byte 128, the first encrypted byte).
+    {
+        auto plainBoundary = buildPs1Sector(
+            Ps1SectorSpec{.subStreamId = 0xA1U, .cciByte = 0x33U, .scramblingBits = 0x30U, .packStuffing = 0U});
+        const auto majorSync = buildValidMlpMajorSyncAu();
+        std::memcpy(plainBoundary.data() + (kCpxmHeaderSize - 4U), majorSync.data(), majorSync.size());
+
+        auto encBoundary = plainBoundary;
+        encryptCprmSector(encBoundary, kVrKt, kApstb);
+
+        CpxmContext ctx;
+        ctx.configureCprmForTesting(
+            CprmKeys{.idMedia = 1U, .mediaKey = 2U, .vrKte = 3U, .vrKt = kVrKt, .initialApstb = 0U});
+
+        std::array<std::thread, 4> threads;
+        std::array<bool, 4> results{};
+        for(size_t t = 0; t < threads.size(); ++t) {
+            threads[t] = std::thread([&, t] {
+                auto local    = encBoundary;
+                const bool ok = ctx.decryptBlocks(local, true);
+                results[t]    = ok
+                             && (std::memcmp(local.data() + kCpxmHeaderSize, plainBoundary.data() + kCpxmHeaderSize,
+                                             kCpxmEncryptedSize)
+                                 == 0);
+            });
+        }
+        for(auto& th : threads) {
+            th.join();
+        }
+        for(const bool ok : results) {
+            EXPECT_TRUE(ok);
+        }
+        EXPECT_EQ(ctx.cachedApstb(), kApstb);
+    }
+
+    // 4. Padding (0xBE, filled with 0xFF) and Private Stream 2 / nav (0xBF) packs have no PES scrambling flags
+    //    and must pass through CPRM decryptBlocks() untouched rather than aborting playback.
+    {
+        for(const uint8_t nonOptSid : {uint8_t{0xBEU}, uint8_t{0xBFU}}) {
+            std::array<uint8_t, kDvdBlockSize> pack{};
+            pack.fill(0xFFU);
+            pack[0]  = 0x00U;
+            pack[1]  = 0x00U;
+            pack[2]  = 0x01U;
+            pack[3]  = 0xBAU;
+            pack[13] = 0xF8U; // 0 stuffing bytes
+            pack[14] = 0x00U;
+            pack[15] = 0x00U;
+            pack[16] = 0x01U;
+            pack[17] = nonOptSid;
+            EXPECT_FALSE(isSectorPesScrambled(pack));
+
+            const auto orig = pack;
+            CpxmContext ctx;
+            ctx.configureCprmForTesting(
+                CprmKeys{.idMedia = 1U, .mediaKey = 2U, .vrKte = 3U, .vrKt = kVrKt, .initialApstb = kApstb});
+            ASSERT_TRUE(ctx.decryptBlocks(pack, true));
+            EXPECT_EQ(pack, orig);
+        }
+    }
+
+    // 5. MPEG-2 Video sector (0xE0) still discovers APSTB via video start-code validation.
+    {
+        const auto plainVideo = buildMpegVideoSector(0x30U);
+        auto encVideo         = plainVideo;
+        encryptCprmSector(encVideo, kVrKt, kApstb);
+
+        CpxmContext ctx;
+        ctx.configureCprmForTesting(
+            CprmKeys{.idMedia = 1U, .mediaKey = 2U, .vrKte = 3U, .vrKt = kVrKt, .initialApstb = 0U});
+
+        ASSERT_TRUE(ctx.decryptBlocks(encVideo, true));
+        EXPECT_EQ(ctx.cachedApstb(), kApstb);
+        EXPECT_EQ(
+            std::memcmp(encVideo.data() + kCpxmHeaderSize, plainVideo.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
+    }
+}
+
+TEST(CpxmBlockDecryptTest, CprmKeyDerivationUsesFull64BitMediaIdAndDtkc)
+{
+    constexpr uint64_t kMask56   = 0x00FFFFFFFFFFFFFFULL;
+    constexpr uint64_t kMediaKey = 0x0013579BDF2468ACULL;
+    constexpr uint64_t kIdLo     = 0x0020304050607080ULL;
+    constexpr uint64_t kIdHi     = 0xAA20304050607080ULL; // Differs ONLY in bits 63..56
+
+    // Top 8 bits of 64-bit ID_media must affect K_mu = C2_G(ID_media, K_m) & 56-bit mask.
+    const uint64_t kMuLo = c2G(kIdLo, C2Key{kMediaKey}) & kMask56;
+    const uint64_t kMuHi = c2G(kIdHi, C2Key{kMediaKey}) & kMask56;
+    EXPECT_NE(kMuLo, kMuHi);
+
+    // Top 8 bits of 64-bit D_tkc at sector offset 84 must affect K_c = C2_G(D_tkc, K_i) & 56-bit mask.
+    constexpr uint64_t kVrKt = 0x0044332211AABBCCULL;
+    constexpr uint8_t kApstb = 0x07U;
+    auto plainA = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x11U, .scramblingBits = 0x30U});
+    auto plainB = plainA;
+    putBe64(plainA, 84U, 0x00AA33CC11EE7799ULL);
+    putBe64(plainB, 84U, 0xFFAA33CC11EE7799ULL); // Differs ONLY in bits 63..56
+
+    auto encA = plainA;
+    auto encB = plainB;
+    encryptCprmSector(encA, kVrKt, kApstb);
+    encryptCprmSector(encB, kVrKt, kApstb);
+    EXPECT_NE(std::memcmp(encA.data() + kCpxmHeaderSize, encB.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
 
     CpxmContext ctx;
     ctx.configureCprmForTesting(
-        CprmKeys{.idMedia = 1U, .mediaKey = 2U, .vrKte = 3U, .vrKt = kVrKt, .initialApstb = 0U});
-
-    auto decrypted = encrypted;
-    ASSERT_TRUE(ctx.decryptBlocks(decrypted, false));
-    EXPECT_EQ(ctx.cachedApstb(), kApstb);
-    EXPECT_FALSE(isSectorPesScrambled(decrypted));
-    EXPECT_EQ(decrypted[14U + 9U + 12U], 0x00U);
-    EXPECT_EQ(std::memcmp(decrypted.data() + kCpxmHeaderSize, plain.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
-
-    std::array<std::thread, 4> threads;
-    std::array<bool, 4> results{};
-    for(size_t t = 0; t < threads.size(); ++t) {
-        threads[t] = std::thread([&, t] {
-            auto local    = encrypted;
-            const bool ok = ctx.decryptBlocks(local, true);
-            results[t]
-                = ok
-               && (std::memcmp(local.data() + kCpxmHeaderSize, plain.data() + kCpxmHeaderSize, kCpxmEncryptedSize)
-                   == 0);
-        });
-    }
-    for(auto& th : threads) {
-        th.join();
-    }
-    for(const bool ok : results) {
-        EXPECT_TRUE(ok);
-    }
+        CprmKeys{.idMedia = kIdHi, .mediaKey = kMediaKey, .vrKte = 0U, .vrKt = kVrKt, .initialApstb = kApstb});
+    ASSERT_TRUE(ctx.decryptBlocks(encA, true));
+    ASSERT_TRUE(ctx.decryptBlocks(encB, true));
+    EXPECT_EQ(std::memcmp(encA.data() + kCpxmHeaderSize, plainA.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
+    EXPECT_EQ(std::memcmp(encB.data() + kCpxmHeaderSize, plainB.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
 }
 
 TEST(CpxmLinuxParserTest, UeventAndMountInfoParsers)
@@ -1077,10 +1258,10 @@ TEST(CpxmDecisionPathTest, FullMockedCppmAuthAsfFailureAndCorruptMkb)
 TEST(CpxmDecisionPathTest, FullMockedCprmAuthAndDecrypt)
 {
     constexpr uint64_t kMediaKey = 0x0013579BDF2468ACULL;
-    constexpr uint64_t kIdMedia  = 0x1020304050607080ULL;
+    constexpr uint64_t kIdMedia  = 0xF020304050607080ULL; // Non-zero top byte verifies 64-bit ID_media in c2G
     constexpr uint64_t kVrKt     = 0x00AABBCCDDEEFF11ULL;
     constexpr uint64_t kMask56   = 0x00FFFFFFFFFFFFFFULL;
-    const uint64_t kMu           = c2G(kMediaKey, C2Key{kIdMedia}) & kMask56;
+    const uint64_t kMu           = c2G(kIdMedia, C2Key{kMediaKey}) & kMask56;
     const uint64_t kVrKte        = c2Enc(kVrKt, C2Key{kMu});
 
     const CpxmDeviceKey& devKey = cprmDeviceKeys()[2];
@@ -1123,17 +1304,25 @@ TEST(CpxmDecisionPathTest, FullMockedCprmAuthAndDecrypt)
     EXPECT_EQ(ctx.vrKt(), kVrKt);
     EXPECT_EQ(ops.closeCount, 1);
 
-    auto plain = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x11U, .scramblingBits = 0x30U});
-    plain[kCpxmHeaderSize + 20U] = 0x00U;
-    plain[kCpxmHeaderSize + 21U] = 0x00U;
-    plain[kCpxmHeaderSize + 22U] = 0x01U;
-    plain[kCpxmHeaderSize + 23U] = 0xB8U;
-    auto enc                     = plain;
-    encryptCprmSector(enc, kVrKt, 3U);
+    // First decrypt an MLP sector (0xA1) with a real CRC-16 major sync to discover apstb=3.
+    auto plainMlp = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA1U, .cciByte = 0x11U, .scramblingBits = 0x30U});
+    const auto majorSync = buildValidMlpMajorSyncAu();
+    std::memcpy(plainMlp.data() + kCpxmHeaderSize + 20U, majorSync.data(), majorSync.size());
+    auto encMlp = plainMlp;
+    encryptCprmSector(encMlp, kVrKt, 3U);
 
-    ASSERT_TRUE(ctx.decryptBlocks(enc, true));
+    ASSERT_TRUE(ctx.decryptBlocks(encMlp, true));
     EXPECT_EQ(ctx.cachedApstb(), 3U);
-    EXPECT_EQ(std::memcmp(enc.data() + kCpxmHeaderSize, plain.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
+    EXPECT_EQ(std::memcmp(encMlp.data() + kCpxmHeaderSize, plainMlp.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
+
+    // Then decrypt an LPCM sector (0xA0) with raw audio bytes (no MPEG-2 video start codes).
+    const auto plainLpcm
+        = buildPs1Sector(Ps1SectorSpec{.subStreamId = 0xA0U, .cciByte = 0x22U, .scramblingBits = 0x30U});
+    auto encLpcm = plainLpcm;
+    encryptCprmSector(encLpcm, kVrKt, 3U);
+
+    ASSERT_TRUE(ctx.decryptBlocks(encLpcm, true));
+    EXPECT_EQ(std::memcmp(encLpcm.data() + kCpxmHeaderSize, plainLpcm.data() + kCpxmHeaderSize, kCpxmEncryptedSize), 0);
 }
 
 TEST(CpxmDiscIntegrationTest, DvdaDiscOpenPathWithMockedCppmAndPermissionError)

@@ -225,7 +225,7 @@ public:
 
     [[nodiscard]] uint8_t cachedApstb() const noexcept
     {
-        return m_apstb.load(std::memory_order_relaxed);
+        return static_cast<uint8_t>(m_apstbState.load(std::memory_order_relaxed) & 0xFFU);
     }
 
     [[nodiscard]] bool decryptBlocks(std::span<uint8_t> sectors, bool preserveCci) const override;
@@ -241,7 +241,8 @@ private:
     uint64_t m_mediaKey{0};
     uint64_t m_vrKte{0};
     uint64_t m_vrKt{0};
-    mutable std::atomic<uint8_t> m_apstb{0};
+    // Low 8 bits: cached APSTB; bit 8 (0x0100U): confirmed via validated audio/video sync.
+    mutable std::atomic<uint16_t> m_apstbState{0};
 };
 
 } // namespace dvda

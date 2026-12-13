@@ -260,17 +260,29 @@ TEST(LpcmTest, Unpacks24BitWithG2Repeat96Over48AndChannelReorder18To20)
     EXPECT_EQ(static_cast<uint32_t>(s32[4]), 0x1200AA00U);
     EXPECT_EQ(static_cast<uint32_t>(s32[5]), 0x1300AA00U);
 
-    // Frame 2 (Pack 1 s0 + REPEATED G2 s0!)
+    // Frame 1 (Pack 0 s1 + HELD G2 s0: zero-order hold [A, A, B, B])
+    EXPECT_EQ(static_cast<uint32_t>(s32[6]), 0x1400AA00U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[7]), 0x1500AA00U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[8]), 0x01000000U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[9]), 0x02000000U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[10]), 0x1600AA00U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[11]), 0x1700AA00U);
+
+    // Frame 2 (Pack 1 s0 + G2 s1)
     EXPECT_EQ(static_cast<uint32_t>(s32[12]), 0x2000AA00U);
     EXPECT_EQ(static_cast<uint32_t>(s32[13]), 0x2100AA00U);
-    EXPECT_EQ(static_cast<uint32_t>(s32[14]), 0x01000000U);
-    EXPECT_EQ(static_cast<uint32_t>(s32[15]), 0x02000000U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[14]), 0x03000000U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[15]), 0x04000000U);
     EXPECT_EQ(static_cast<uint32_t>(s32[16]), 0x2200AA00U);
     EXPECT_EQ(static_cast<uint32_t>(s32[17]), 0x2300AA00U);
 
-    // Frame 3 (Pack 1 s1 + REPEATED G2 s1!)
+    // Frame 3 (Pack 1 s1 + HELD G2 s1)
+    EXPECT_EQ(static_cast<uint32_t>(s32[18]), 0x2400AA00U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[19]), 0x2500AA00U);
     EXPECT_EQ(static_cast<uint32_t>(s32[20]), 0x03000000U);
     EXPECT_EQ(static_cast<uint32_t>(s32[21]), 0x04000000U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[22]), 0x2600AA00U);
+    EXPECT_EQ(static_cast<uint32_t>(s32[23]), 0x2700AA00U);
 
     // Explicit sample-level reorder assertions for channel_arrangement 18 ([Lf,Rf,LFE,Ls,Rs]) and 19 ([Lf,Rf,C,Ls,Rs])
     for(const uint8_t arr : {uint8_t{18}, uint8_t{19}}) {
@@ -383,6 +395,157 @@ TEST(LpcmTest, AtsyMatrixDownmixUnbiasedRoundingAndMonoSafe)
     EXPECT_EQ(static_cast<uint32_t>(s32[3]), 0xFFFFFF00U);
     for(const int32_t v : s32) {
         EXPECT_EQ(static_cast<uint32_t>(v) & 0xFFU, 0U);
+    }
+}
+
+TEST(LpcmTest, AsymmetricGroup2ZeroOrderHoldAllBitDepthsAnd4xRate)
+{
+    struct PackGroupSpec
+    {
+        uint8_t bitsCode{0};
+        uint8_t channels{0};
+        uint8_t s0Tag{0};
+        uint8_t s1Tag{0};
+    };
+    const auto appendPackedGroup = [](std::vector<uint8_t>& raw, PackGroupSpec spec) {
+        const size_t sampleCount = static_cast<size_t>(spec.channels) * 2U;
+        for(size_t i = 0; i < sampleCount; ++i) {
+            const uint8_t tag = (i < spec.channels) ? static_cast<uint8_t>(spec.s0Tag + i)
+                                                    : static_cast<uint8_t>(spec.s1Tag + (i - spec.channels));
+            raw.push_back(tag);
+            raw.push_back(static_cast<uint8_t>(0x10U + i));
+        }
+        if(spec.bitsCode == 1U) {
+            for(size_t i = 0; i < sampleCount; i += 2U) {
+                raw.push_back(static_cast<uint8_t>(0xA0U | ((i / 2U) + 1U)));
+            }
+        }
+        else if(spec.bitsCode == 2U) {
+            for(size_t i = 0; i < sampleCount; ++i) {
+                raw.push_back(static_cast<uint8_t>(0xC0U + i));
+            }
+        }
+    };
+
+    struct ExpectedSampleSpec
+    {
+        uint8_t bitsCode{0};
+        uint8_t tag{0};
+        uint8_t sampleIdx{0};
+    };
+    const auto expectedSample32 = [](ExpectedSampleSpec spec) -> uint32_t {
+        const uint32_t hi = spec.tag;
+        const auto lo     = static_cast<uint32_t>(0x10U + spec.sampleIdx);
+        uint32_t lsb      = 0U;
+        if(spec.bitsCode == 1U) {
+            const auto nibByte = static_cast<uint8_t>(0xA0U | ((spec.sampleIdx / 2U) + 1U));
+            lsb                = ((spec.sampleIdx % 2U) == 0U) ? static_cast<uint32_t>(nibByte & 0xF0U)
+                                                               : static_cast<uint32_t>((nibByte & 0x0FU) << 4U);
+        }
+        else if(spec.bitsCode == 2U) {
+            lsb = static_cast<uint32_t>(0xC0U + spec.sampleIdx);
+        }
+        return (hi << 24U) | (lo << 16U) | (lsb << 8U);
+    };
+
+    // All valid asymmetric/symmetric G1/G2 bit-depth combinations at 96 kHz G1 / 48 kHz G2 (2x factor, chAssign=7:
+    // G1=[Lf, Rf], G2=[Ls]).
+    struct DepthCase
+    {
+        uint8_t g1BitsCode;
+        uint8_t g2BitsCode;
+    };
+    const std::array<DepthCase, 6> depthCases = {
+        {
+            {.g1BitsCode = 2U, .g2BitsCode = 2U},
+            {.g1BitsCode = 2U, .g2BitsCode = 1U},
+            {.g1BitsCode = 2U, .g2BitsCode = 0U},
+            {.g1BitsCode = 1U, .g2BitsCode = 1U},
+            {.g1BitsCode = 1U, .g2BitsCode = 0U},
+            {.g1BitsCode = 0U, .g2BitsCode = 0U},
+        },
+    };
+
+    for(const auto& tc : depthCases) {
+        const auto hdr  = makeLpcmExtraHeader({
+            .g1BitsCode = tc.g1BitsCode,
+            .g2BitsCode = tc.g2BitsCode,
+            .g1RateCode = 1U,
+            .g2RateCode = 0U,
+            .chAssign   = 7U,
+        });
+        const auto info = LpcmDecoder::probe(hdr);
+        ASSERT_TRUE(info.has_value());
+
+        LpcmDecoder dec;
+        ASSERT_TRUE(dec.init(*info, false));
+
+        // Feed two consecutive super-packs to confirm m_g2Index wraps cleanly.
+        std::vector<uint8_t> raw;
+        appendPackedGroup(raw, {.bitsCode = tc.g2BitsCode, .channels = 1U, .s0Tag = 0x01U, .s1Tag = 0x02U});
+        appendPackedGroup(raw, {.bitsCode = tc.g1BitsCode, .channels = 2U, .s0Tag = 0x10U, .s1Tag = 0x20U});
+        appendPackedGroup(raw, {.bitsCode = tc.g1BitsCode, .channels = 2U, .s0Tag = 0x30U, .s1Tag = 0x40U});
+
+        appendPackedGroup(raw, {.bitsCode = tc.g2BitsCode, .channels = 1U, .s0Tag = 0x05U, .s1Tag = 0x06U});
+        appendPackedGroup(raw, {.bitsCode = tc.g1BitsCode, .channels = 2U, .s0Tag = 0x50U, .s1Tag = 0x60U});
+        appendPackedGroup(raw, {.bitsCode = tc.g1BitsCode, .channels = 2U, .s0Tag = 0x70U, .s1Tag = 0x80U});
+
+        std::vector<uint8_t> pcm;
+        ASSERT_EQ(dec.decode(raw, pcm), raw.size());
+
+        if(tc.g1BitsCode == 0U) {
+            const auto s16 = toS16Vec(pcm);
+            ASSERT_EQ(s16.size(), 24U); // 8 frames * 3ch
+            const std::array<int16_t, 8> expectedG2 = {0x0110, 0x0110, 0x0211, 0x0211, 0x0510, 0x0510, 0x0611, 0x0611};
+            for(size_t frame = 0; frame < 8U; ++frame) {
+                EXPECT_EQ(s16[(frame * 3U) + 2U], expectedG2[frame]) << "frame=" << frame;
+            }
+        }
+        else {
+            const auto s32 = toS32Vec(pcm);
+            ASSERT_EQ(s32.size(), 24U); // 8 frames * 3ch
+            const uint32_t g2A1 = expectedSample32({.bitsCode = tc.g2BitsCode, .tag = 0x01U, .sampleIdx = 0U});
+            const uint32_t g2B1 = expectedSample32({.bitsCode = tc.g2BitsCode, .tag = 0x02U, .sampleIdx = 1U});
+            const uint32_t g2A2 = expectedSample32({.bitsCode = tc.g2BitsCode, .tag = 0x05U, .sampleIdx = 0U});
+            const uint32_t g2B2 = expectedSample32({.bitsCode = tc.g2BitsCode, .tag = 0x06U, .sampleIdx = 1U});
+            const std::array<uint32_t, 8> expectedG2 = {g2A1, g2A1, g2B1, g2B1, g2A2, g2A2, g2B2, g2B2};
+            for(size_t frame = 0; frame < 8U; ++frame) {
+                EXPECT_EQ(static_cast<uint32_t>(s32[(frame * 3U) + 2U]), expectedG2[frame])
+                    << "g1BitsCode=" << static_cast<int>(tc.g1BitsCode)
+                    << " g2BitsCode=" << static_cast<int>(tc.g2BitsCode) << " frame=" << frame;
+            }
+            for(const int32_t v : s32) {
+                EXPECT_EQ(static_cast<uint32_t>(v) & 0xFFU, 0U);
+            }
+        }
+    }
+
+    // 4x rate ratio: 192 kHz G1 / 48 kHz G2 (chAssign=7, 24/16) holds [A, A, A, A, B, B, B, B].
+    {
+        const auto hdr = makeLpcmExtraHeader(
+            {.g1BitsCode = 2U, .g2BitsCode = 0U, .g1RateCode = 2U, .g2RateCode = 0U, .chAssign = 7U});
+        const auto info = LpcmDecoder::probe(hdr);
+        ASSERT_TRUE(info.has_value());
+
+        LpcmDecoder dec;
+        ASSERT_TRUE(dec.init(*info, false));
+
+        std::vector<uint8_t> raw;
+        appendPackedGroup(raw, {.bitsCode = 0U, .channels = 1U, .s0Tag = 0x0AU, .s1Tag = 0x0BU}); // 2 G2 -> 8 frames
+        appendPackedGroup(raw, {.bitsCode = 2U, .channels = 2U, .s0Tag = 0x10U, .s1Tag = 0x18U});
+        appendPackedGroup(raw, {.bitsCode = 2U, .channels = 2U, .s0Tag = 0x20U, .s1Tag = 0x28U});
+        appendPackedGroup(raw, {.bitsCode = 2U, .channels = 2U, .s0Tag = 0x30U, .s1Tag = 0x38U});
+        appendPackedGroup(raw, {.bitsCode = 2U, .channels = 2U, .s0Tag = 0x40U, .s1Tag = 0x48U});
+
+        std::vector<uint8_t> pcm;
+        ASSERT_EQ(dec.decode(raw, pcm), raw.size());
+        const auto s32 = toS32Vec(pcm);
+        ASSERT_EQ(s32.size(), 24U); // 8 frames * 3ch
+        const uint32_t g2A = expectedSample32({.bitsCode = 0U, .tag = 0x0AU, .sampleIdx = 0U});
+        const uint32_t g2B = expectedSample32({.bitsCode = 0U, .tag = 0x0BU, .sampleIdx = 1U});
+        for(size_t frame = 0; frame < 8U; ++frame) {
+            EXPECT_EQ(static_cast<uint32_t>(s32[(frame * 3U) + 2U]), frame < 4U ? g2A : g2B) << "frame=" << frame;
+        }
     }
 }
 

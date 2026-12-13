@@ -314,7 +314,7 @@ TEST_F(DvdaPluginTest, SyntheticUdfIsoEnumerationAndStandardSubsongFields)
     EXPECT_EQ(t0.extraTag(u"DVDA_TITLE"_s), QStringList{u"1"_s});
     EXPECT_EQ(t0.extraTag(u"DVDA_TRACK"_s), QStringList{u"1"_s});
     EXPECT_EQ(t0.extraProperties().value(u"_DVDA_SUBSONG_ID"_s), u"00010101"_s);
-    EXPECT_EQ(t0.extraPropertyReloadPolicy(u"_DVDA_SUBSONG_ID"_s), Track::ExtraPropertyReloadPolicy::Preserve);
+    EXPECT_EQ(t0.extraPropertyReloadPolicy(u"_DVDA_SUBSONG_ID"_s), Track::ExtraPropertyReloadPolicy::Replace);
 
     // Subsong 3: Track 1 stereo downmix (C1: trackNumber resets to 1..M for Pass 2)
     Track t3(src.filepath, 3);
@@ -790,6 +790,63 @@ TEST_F(DvdaPluginTest, MetabaseRoundTripDownmixNoOpCoversAndSubsongIdStability)
         ASSERT_TRUE(reader.readTrack(src, reloadedT1));
         EXPECT_EQ(reloadedT1.title(), u"Symphony No. 1; Allegro"_s);
     }
+
+    // Filter-change + "Reload tags from files" must refresh _DVDA_SUBSONG_ID (ExtraPropertyReloadPolicy::Replace)
+    // so mergePreservedExtraProperties() never leaves a reloaded track pointing at the previous track's ID.
+    {
+        m_settings->set<NoShortTracks>(false);
+        DvdaReader initialReader(m_settings.get(), centralDirQStr());
+        ASSERT_TRUE(initialReader.init(src));
+        Track oldSubsong1(src.filepath, 1);
+        ASSERT_TRUE(initialReader.readTrack(src, oldSubsong1));
+        EXPECT_EQ(oldSubsong1.extraProperties().value(u"_DVDA_SUBSONG_ID"_s), u"00010102"_s);
+        EXPECT_EQ(oldSubsong1.duration(), 2000ULL);
+
+        m_settings->set<NoShortTracks>(true);
+        DvdaReader reloadReader(m_settings.get(), centralDirQStr());
+        ASSERT_TRUE(reloadReader.init(src));
+        Track reloadedSubsong1(src.filepath, 1);
+        ASSERT_TRUE(reloadReader.readTrack(src, reloadedSubsong1));
+        reloadedSubsong1.mergePreservedExtraProperties(oldSubsong1);
+
+        EXPECT_EQ(reloadedSubsong1.extraProperties().value(u"_DVDA_SUBSONG_ID"_s), u"00010103"_s);
+        EXPECT_EQ(reloadedSubsong1.duration(), 5000ULL);
+
+        // Reloaded track decodes Track 3's audio ({4321, -4321}), not stale Track 2's ({1000, -1000}).
+        DvdaDecoder decoder(m_settings.get(), centralDirQStr());
+        const auto fmt = decoder.init(src, reloadedSubsong1, AudioDecoder::None);
+        ASSERT_TRUE(fmt.has_value());
+        EXPECT_EQ(fmt->sampleFormat(), SampleFormat::S16);
+        EXPECT_EQ(fmt->sampleRate(), 48000);
+        const auto decoded = decoder.readAudio(256);
+        ASSERT_EQ(decoded.status, AudioDecoder::ReadStatus::DecodedAudio);
+        ASSERT_GE(decoded.buffer.byteCount(), static_cast<int>(2U * sizeof(int16_t)));
+        int16_t firstLeft  = 0;
+        int16_t firstRight = 0;
+        std::memcpy(&firstLeft, decoded.buffer.constData().data(), sizeof(int16_t));
+        std::memcpy(&firstRight, decoded.buffer.constData().data() + sizeof(int16_t), sizeof(int16_t));
+        EXPECT_EQ(firstLeft, 4321);
+        EXPECT_EQ(firstRight, -4321);
+        decoder.stop();
+
+        // Writing metadata and cover art through the reloaded track updates Track 3 (1.1.3), leaving Track 2 untouched.
+        reloadedSubsong1.setTitle(u"Reloaded Track 3 Title"_s);
+        ASSERT_TRUE(reloadReader.writeTrack(src, reloadedSubsong1, AudioReader::Metadata));
+        TrackCovers reloadedCovers;
+        reloadedCovers[Track::Cover::Front] = {.mimeType = u"image/jpeg"_s, .data = QByteArray("RELOADED_FRONT")};
+        ASSERT_TRUE(reloadReader.writeCover(src, reloadedSubsong1, reloadedCovers, AudioReader::None));
+
+        m_settings->set<NoShortTracks>(false);
+        DvdaReader verifyReader(m_settings.get(), centralDirQStr());
+        ASSERT_TRUE(verifyReader.init(src));
+        Track verifyT2(src.filepath, 1);
+        Track verifyT3(src.filepath, 2);
+        ASSERT_TRUE(verifyReader.readTrack(src, verifyT2));
+        ASSERT_TRUE(verifyReader.readTrack(src, verifyT3));
+        EXPECT_NE(verifyT2.title(), u"Reloaded Track 3 Title"_s);
+        EXPECT_EQ(verifyT3.title(), u"Reloaded Track 3 Title"_s);
+        EXPECT_EQ(verifyReader.readCover(src, verifyT3, Track::Cover::Front), QByteArray("RELOADED_FRONT"));
+    }
 }
 
 TEST_F(DvdaPluginTest, MetabaseReadAliasesAlbumArtistYearTrackDiscAndLowercaseFilename)
@@ -923,7 +980,7 @@ TEST_F(DvdaPluginTest, DecoderChannelLayoutS24In32MsbAlignmentDownmixSeekAndConc
     {
         DvdaDecoder decoder(m_settings.get(), centralDirQStr());
         Track tDownmix(src.filepath, 3);
-        tDownmix.setExtraProperty(u"_DVDA_SUBSONG_ID"_s, u"01010101"_s, Track::ExtraPropertyReloadPolicy::Preserve);
+        tDownmix.setExtraProperty(u"_DVDA_SUBSONG_ID"_s, u"01010101"_s, Track::ExtraPropertyReloadPolicy::Replace);
 
         const auto fmt = decoder.init(src, tDownmix, AudioDecoder::None);
         ASSERT_TRUE(fmt.has_value());
@@ -948,7 +1005,7 @@ TEST_F(DvdaPluginTest, DecoderChannelLayoutS24In32MsbAlignmentDownmixSeekAndConc
     {
         DvdaDecoder decoder(m_settings.get(), centralDirQStr());
         Track shortTrack(src.filepath, 1);
-        shortTrack.setExtraProperty(u"_DVDA_SUBSONG_ID"_s, u"00010102"_s, Track::ExtraPropertyReloadPolicy::Preserve);
+        shortTrack.setExtraProperty(u"_DVDA_SUBSONG_ID"_s, u"00010102"_s, Track::ExtraPropertyReloadPolicy::Replace);
 
         const auto fmt = decoder.init(src, shortTrack, AudioDecoder::None);
         ASSERT_TRUE(fmt.has_value());

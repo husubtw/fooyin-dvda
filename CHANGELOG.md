@@ -30,6 +30,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added pre-reserve bounds validation for `AUDIO_PGCIT` title tables in `dvda_ifo.cpp`.
 - Added a built-in UDF 1.02 fallback in `UdfFileSystem` when `libdvdread 6.1.x` lacks `libdvdcss` and returns `nullptr` from `DVDOpenStream2()`.
 - Added `AUDIO_TS.BUP` fallback when computing the first AOB sector in `readFirstAobSectorFromFs()`.
+- Aligned TrueHD 7.1+ `StreamInfo::channelLayout()` output with FFmpeg's canonical `AVChannel` order (`BackLeft`/`BackRight` before `SideLeft`/`SideRight`) and mapped `Lsd`/`Rsd` and `Lw`/`Rw` to `UnknownPosition` so Fooyin does not drop duplicate side channels.
+- Fixed asymmetric-rate LPCM Group 2 upsampling (`group2SampleRate < group1SampleRate`) to hold each sample across consecutive Group 1 frames (`[A, A, B, B]`) instead of repeating the 2-sample pack out of order (`[A, B, A, B]`).
+- Changed `_DVDA_SUBSONG_ID` to `Track::ExtraPropertyReloadPolicy::Replace` in `DvdaReader` so changing DVD-Audio filters and reloading tags from files refreshes the subsong ID instead of keeping a stale ID from the previous track at that index.
+- Fixed CPRM key derivation (`c2G` argument order for 64-bit `ID_media` and `D_tkc`) and replaced the MPEG-2 video-only payload check during CPRM sector decryption so DVD-Audio LPCM (`0xA0`) and MLP (`0xA1`) sectors decrypt without requiring video start codes.
+- Rejected encrypted `.iso` images, unpacked `AUDIO_TS` folders, and standalone `.aob` files without an active optical decryptor when AOB PES headers have non-zero `PES_scrambling_control` bits, returning a clear error while still allowing unencrypted ISOs with leftover `DVDAUDIO.MKB` files.
 
 ## [0.1.0] - 2026-12-04
 

@@ -57,7 +57,7 @@ uint32_t computeSeekTargetBlock(const DiscTrack& track, double ratio) noexcept
     return track.blockFirst + static_cast<uint32_t>(blockOff);
 }
 
-std::optional<std::array<uint8_t, kDvdBlockSize>> readFirstAobSectorFromFs(const DvdaFileSystem& fs)
+uint32_t readMaxAudioTitlesetsFromFs(const DvdaFileSystem& fs)
 {
     uint32_t maxTs = 9U;
     for(const char* candidate : {"AUDIO_TS.IFO", "AUDIO_TS.BUP"}) {
@@ -69,7 +69,41 @@ std::optional<std::array<uint8_t, kDvdBlockSize>> readFirstAobSectorFromFs(const
             }
         }
     }
+    return maxTs;
+}
 
+constexpr const char* kEncryptedNoOpticalError
+    = "Encrypted DVD-Audio media contains CPPM/CPRM-scrambled audio sectors and cannot be decrypted without a physical "
+      "optical disc";
+
+enum class Ps1SectorProbeResult : uint8_t
+{
+    NotPs1Audio = 0,
+    Unscrambled,
+    Scrambled,
+};
+
+Ps1SectorProbeResult probePs1AudioSectorScrambling(std::span<const uint8_t> sector) noexcept
+{
+    if(sector.size() < kDvdBlockSize || sector[0] != 0x00U || sector[1] != 0x00U || sector[2] != 0x01U
+       || sector[3] != 0xBAU) {
+        return Ps1SectorProbeResult::NotPs1Audio;
+    }
+    const size_t pesOff = 14U + static_cast<size_t>(sector[13] & 0x07U);
+    if(pesOff + 7U > sector.size()) {
+        return Ps1SectorProbeResult::NotPs1Audio;
+    }
+    if(sector[pesOff] != 0x00U || sector[pesOff + 1U] != 0x00U || sector[pesOff + 2U] != 0x01U
+       || sector[pesOff + 3U] != kPesPrivateStream1) {
+        return Ps1SectorProbeResult::NotPs1Audio;
+    }
+    return ((sector[pesOff + 6U] & 0x30U) != 0U) ? Ps1SectorProbeResult::Scrambled : Ps1SectorProbeResult::Unscrambled;
+}
+
+template <typename Fn>
+void forEachNonEmptyAobInFs(const DvdaFileSystem& fs, const Fn& visitor)
+{
+    const uint32_t maxTs = readMaxAudioTitlesetsFromFs(fs);
     for(uint32_t ts = 1U; ts <= maxTs; ++ts) {
         for(uint32_t aob = 1U; aob <= kMaxAobsPerTitleset; ++aob) {
             std::array<char, 24> nameBuf{};
@@ -78,13 +112,65 @@ std::optional<std::array<uint8_t, kDvdBlockSize>> readFirstAobSectorFromFs(const
             if(!stream || stream->size() < kDvdBlockSize) {
                 continue;
             }
-            std::array<uint8_t, kDvdBlockSize> sector{};
-            if(stream->readExactAt(0, sector) == sector.size()) {
-                return sector;
+            const int action = visitor(*stream);
+            if(action < 0) {
+                return;
+            }
+            if(action > 0) {
+                break; // Advance to next titleset
             }
         }
     }
-    return std::nullopt;
+}
+
+std::optional<std::array<uint8_t, kDvdBlockSize>> readFirstAobSectorFromFs(const DvdaFileSystem& fs)
+{
+    std::optional<std::array<uint8_t, kDvdBlockSize>> found;
+    forEachNonEmptyAobInFs(fs, [&](RandomAccessStream& stream) {
+        std::array<uint8_t, kDvdBlockSize> sector{};
+        if(stream.readExactAt(0, sector) == sector.size()) {
+            found = sector;
+            return -1;
+        }
+        return 0;
+    });
+    return found;
+}
+
+bool hasScrambledAobSectorInBuffer(std::span<const uint8_t> blocks, bool* sawPs1Audio = nullptr) noexcept
+{
+    const size_t blockCount = blocks.size() / kDvdBlockSize;
+    for(size_t b = 0; b < blockCount; ++b) {
+        const auto res = probePs1AudioSectorScrambling(blocks.subspan(b * kDvdBlockSize, kDvdBlockSize));
+        if(res == Ps1SectorProbeResult::Scrambled) {
+            if(sawPs1Audio) {
+                *sawPs1Audio = true;
+            }
+            return true;
+        }
+        if(res == Ps1SectorProbeResult::Unscrambled && sawPs1Audio) {
+            *sawPs1Audio = true;
+        }
+    }
+    return false;
+}
+
+bool hasScrambledAobSectorInFs(const DvdaFileSystem& fs)
+{
+    bool scrambled = false;
+    forEachNonEmptyAobInFs(fs, [&](RandomAccessStream& stream) {
+        const size_t probeBlocks
+            = static_cast<size_t>(std::min<uint64_t>(stream.size() / kDvdBlockSize, kSegmentHeaderBlocks));
+        std::vector<uint8_t> buf(probeBlocks * kDvdBlockSize);
+        const size_t gotBytes = (stream.readExactAt(0, buf) / kDvdBlockSize) * kDvdBlockSize;
+        bool sawPs1Audio      = false;
+        if(hasScrambledAobSectorInBuffer(std::span<const uint8_t>(buf.data(), gotBytes), &sawPs1Audio)) {
+            scrambled = true;
+            return -1;
+        }
+        return sawPs1Audio ? 1 : 0; // Advance to next titleset once a PS1 audio sector was checked
+    });
+    return scrambled;
 }
 
 } // namespace
@@ -260,9 +346,14 @@ bool DvdaDisc::openIso(std::shared_ptr<RandomAccessStream> isoStream, const Deco
     if(!udfFs) {
         return false;
     }
-    m_mediaType                        = MediaType::Iso;
-    m_fs                               = std::move(udfFs);
-    m_decryptor                        = decryptor;
+    m_mediaType = MediaType::Iso;
+    m_fs        = std::move(udfFs);
+    m_decryptor = decryptor;
+    if(!(m_decryptor && m_decryptor->isActive()) && hasScrambledAobSectorInFs(*m_fs)) {
+        close();
+        m_lastError = kEncryptedNoOpticalError;
+        return false;
+    }
     const MetabaseHook* activeMetabase = resolveActiveMetabase(options, metabase);
     if(!enumerateZoneTracks(options, activeMetabase)) {
         close();
@@ -286,11 +377,16 @@ bool DvdaDisc::openDirectoryInternal(std::unique_ptr<DvdaFileSystem> fs, const D
         close();
         return false;
     }
-    m_mediaType                        = MediaType::Ifo;
-    m_fs                               = std::move(fs);
-    m_decryptor                        = decryptor;
-    m_isOpticalDisc                    = optical.isOpticalDisc;
-    m_protectionType                   = optical.protection;
+    m_mediaType      = MediaType::Ifo;
+    m_fs             = std::move(fs);
+    m_decryptor      = decryptor;
+    m_isOpticalDisc  = optical.isOpticalDisc;
+    m_protectionType = optical.protection;
+    if(!(m_decryptor && m_decryptor->isActive()) && hasScrambledAobSectorInFs(*m_fs)) {
+        close();
+        m_lastError = kEncryptedNoOpticalError;
+        return false;
+    }
     const MetabaseHook* activeMetabase = resolveActiveMetabase(options, metabase);
     if(!enumerateZoneTracks(options, activeMetabase)) {
         close();
@@ -322,9 +418,15 @@ bool DvdaDisc::openStandaloneAobInternal(std::shared_ptr<RandomAccessStream> str
         return false;
     }
     const size_t fullBlocksBytes = (got / kDvdBlockSize) * kDvdBlockSize;
-    if(decryptor && decryptor->isActive()
-       && !decryptor->decryptBlocks(std::span<uint8_t>(raw.data(), fullBlocksBytes), false)) {
+    if(decryptor && decryptor->isActive()) {
+        if(!decryptor->decryptBlocks(std::span<uint8_t>(raw.data(), fullBlocksBytes), false)) {
+            close();
+            return false;
+        }
+    }
+    else if(hasScrambledAobSectorInBuffer(std::span<const uint8_t>(raw.data(), fullBlocksBytes))) {
         close();
+        m_lastError = kEncryptedNoOpticalError;
         return false;
     }
 

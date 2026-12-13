@@ -300,6 +300,7 @@ size_t LpcmDecoder::decode(std::span<const uint8_t> input, std::vector<uint8_t>&
             break;
         }
 
+        const uint32_t g2PackIdx = m_g2Index;
         if(g2Ch > 0U) {
             if(m_g2Index == 0U) {
                 unpackGroupPack(input.subspan(consumed, m_rawGroup2Size),
@@ -316,14 +317,19 @@ size_t LpcmDecoder::decode(std::span<const uint8_t> input, std::vector<uint8_t>&
                         LpcmGroupSpec{.channels = g1Ch, .bits = m_info.group1Bits}, is32Bit, g1Pack);
         consumed += m_rawGroup1Size;
 
-        // Interleave [G1_s0, G2_s0] and [G1_s1, G2_s1]
+        // Interleave [G1_s0, G2_hold(s0)] and [G1_s1, G2_hold(s1)] using zero-order hold
+        // when group2SampleRate < group1SampleRate (e.g. [A, A, B, B] for 2x, not [A, B, A, B]).
         for(uint8_t c = 0; c < g1Ch; ++c) {
             frame0[c] = g1Pack[c];
             frame1[c] = g1Pack[g1Ch + c];
         }
-        for(uint8_t c = 0; c < g2Ch; ++c) {
-            frame0[g1Ch + c] = m_g2Pack[c];
-            frame1[g1Ch + c] = m_g2Pack[g2Ch + c];
+        if(g2Ch > 0U) {
+            const size_t g2Off0 = static_cast<size_t>((2U * g2PackIdx) / m_g2Factor) * g2Ch;
+            const size_t g2Off1 = static_cast<size_t>(((2U * g2PackIdx) + 1U) / m_g2Factor) * g2Ch;
+            for(uint8_t c = 0; c < g2Ch; ++c) {
+                frame0[g1Ch + c] = m_g2Pack[g2Off0 + c];
+                frame1[g1Ch + c] = m_g2Pack[g2Off1 + c];
+            }
         }
 
         reorderFrameIfNeeded(frame0, m_info);

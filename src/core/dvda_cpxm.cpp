@@ -11,6 +11,7 @@
 
 #include "core/dvda_cpxm.h"
 
+#include "core/dvda_mlp.h"
 #include "core/endian.h"
 
 #include <algorithm>
@@ -395,6 +396,27 @@ bool hasPackStartCode(std::span<const uint8_t> sector) noexcept
     return sector.size() >= 14U && sector[0] == 0x00U && sector[1] == 0x00U && sector[2] == 0x01U && sector[3] == 0xBAU;
 }
 
+constexpr uint16_t kApstbConfirmedFlag = 0x0100U;
+
+bool hasPesOptionalHeader(uint8_t streamId) noexcept
+{
+    if(streamId < 0xBDU) {
+        return false;
+    }
+    switch(streamId) {
+        case 0xBEU: // padding_stream (0xFF fill bytes)
+        case 0xBFU: // private_stream_2 (DVD nav pack)
+        case 0xF0U: // ECM_stream
+        case 0xF1U: // EMM_stream
+        case 0xF2U: // DSMCC_stream
+        case 0xF8U: // ITU-T H.222.1 type E
+        case 0xFFU: // program_stream_directory
+            return false;
+        default:
+            return true;
+    }
+}
+
 std::optional<size_t> pesScramblingByteOffset(std::span<const uint8_t> sector) noexcept
 {
     if(!hasPackStartCode(sector)) {
@@ -404,10 +426,54 @@ std::optional<size_t> pesScramblingByteOffset(std::span<const uint8_t> sector) n
     if(pesOffset + 7U > sector.size()) {
         return std::nullopt;
     }
+    if(sector[pesOffset] != 0x00U || sector[pesOffset + 1U] != 0x00U || sector[pesOffset + 2U] != 0x01U) {
+        return std::nullopt;
+    }
+    if(!hasPesOptionalHeader(sector[pesOffset + 3U])) {
+        return std::nullopt;
+    }
     return pesOffset + 6U;
 }
 
-bool isValidMpegPayload(std::span<const uint8_t> sector) noexcept
+enum class CprmSectorKind : uint8_t
+{
+    Other = 0,
+    DvdaLpcm,
+    DvdaMlp,
+    MpegVideo,
+};
+
+// Inspects the unencrypted first 128 bytes of a 2048-byte DVD pack to identify its PES payload type.
+CprmSectorKind detectCprmSectorKind(std::span<const uint8_t, kDvdBlockSize> sector) noexcept
+{
+    if(!hasPackStartCode(sector)) {
+        return CprmSectorKind::Other;
+    }
+    const size_t pesOff = 14U + static_cast<size_t>(sector[13] & 0x07U);
+    if(pesOff + 9U > kCpxmHeaderSize || sector[pesOff] != 0x00U || sector[pesOff + 1U] != 0x00U
+       || sector[pesOff + 2U] != 0x01U) {
+        return CprmSectorKind::Other;
+    }
+    const uint8_t pesSid = sector[pesOff + 3U];
+    if(pesSid >= 0xE0U && pesSid <= 0xEFU) {
+        return CprmSectorKind::MpegVideo;
+    }
+    if(pesSid == 0xBDU) {
+        const size_t ps1Off = pesOff + 9U + static_cast<size_t>(sector[pesOff + 8U]);
+        if(ps1Off + 4U <= kCpxmHeaderSize) {
+            const uint8_t subId = sector[ps1Off];
+            if(subId == 0xA0U) {
+                return CprmSectorKind::DvdaLpcm;
+            }
+            if(subId == 0xA1U) {
+                return CprmSectorKind::DvdaMlp;
+            }
+        }
+    }
+    return CprmSectorKind::Other;
+}
+
+bool isValidMpegVideoPayload(std::span<const uint8_t> sector) noexcept
 {
     // Scan the decrypted payload region [128, 2048) for MPEG-2 Video start codes (B3, B8, 00).
     for(size_t i = kCpxmHeaderSize; i + 4U <= sector.size(); ++i) {
@@ -1420,23 +1486,63 @@ bool cppmDecryptBlock(std::span<uint8_t, kDvdBlockSize> sector, CppmKeys keys, b
 }
 
 CprmBlockStatus cprmDecryptBlock(std::span<uint8_t, kDvdBlockSize> sector, uint64_t vrKt, uint8_t apstb,
-                                 bool preserveCci) noexcept
+                                 CprmSectorKind kind, bool preserveCci) noexcept
 {
     CprmBlockStatus status = CprmBlockStatus::NotEncrypted;
     if(isSectorPesScrambled(sector)) {
-        const uint64_t kI   = vrKt + static_cast<uint64_t>(apstb);
+        const uint64_t kI   = (vrKt + static_cast<uint64_t>(apstb)) & kMask56;
         const uint64_t dTkc = *readBe64(sector, 84U);
-        const uint64_t kC   = c2G(kI, C2Key{dTkc}) & kMask56;
+        const uint64_t kC   = c2G(dTkc, C2Key{kI}) & kMask56;
 
         c2Dcbc(sector.subspan(kCpxmHeaderSize, kCpxmEncryptedSize), C2Key{kC});
         resetSectorPesScrambling(sector);
-        status = isValidMpegPayload(sector) ? CprmBlockStatus::Decrypted : CprmBlockStatus::InvalidPayload;
+
+        switch(kind) {
+            case CprmSectorKind::DvdaLpcm:
+            case CprmSectorKind::DvdaMlp:
+                // DVD-Audio AOB payloads in [128, 2048) carry LPCM or MLP audio, not MPEG-2 Video start codes.
+                status = CprmBlockStatus::Decrypted;
+                break;
+            case CprmSectorKind::MpegVideo:
+                status = isValidMpegVideoPayload(sector) ? CprmBlockStatus::Decrypted : CprmBlockStatus::InvalidPayload;
+                break;
+            case CprmSectorKind::Other:
+            default:
+                status = CprmBlockStatus::InvalidPayload;
+                break;
+        }
     }
 
     if(!preserveCci) {
         resetSectorCci(sector);
     }
     return status;
+}
+
+struct CprmScanParams
+{
+    uint64_t vrKt{0};
+    uint8_t skipApstb{0};
+    CprmSectorKind kind{CprmSectorKind::Other};
+    bool preserveCci{false};
+};
+
+template <typename Validator>
+std::optional<uint8_t> scanCprmApstb(std::span<const uint8_t, kDvdBlockSize> encryptedSector, CprmScanParams params,
+                                     std::array<uint8_t, kDvdBlockSize>& outBuf, const Validator& isValid) noexcept
+{
+    for(unsigned int guess = 0; guess < 256U; ++guess) {
+        if(guess == params.skipApstb) {
+            continue;
+        }
+        std::memcpy(outBuf.data(), encryptedSector.data(), kDvdBlockSize);
+        if(cprmDecryptBlock(outBuf, params.vrKt, static_cast<uint8_t>(guess), params.kind, params.preserveCci)
+               == CprmBlockStatus::Decrypted
+           && isValid(outBuf)) {
+            return static_cast<uint8_t>(guess);
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> parseUeventDevName(std::string_view ueventContent)
@@ -1512,7 +1618,7 @@ void CpxmContext::reset() noexcept
     m_mediaKey      = 0;
     m_vrKte         = 0;
     m_vrKt          = 0;
-    m_apstb.store(0U, std::memory_order_relaxed);
+    m_apstbState.store(0U, std::memory_order_relaxed);
 }
 
 void CpxmContext::configureCppmForTesting(CppmKeys keys) noexcept
@@ -1533,7 +1639,7 @@ void CpxmContext::configureCprmForTesting(CprmKeys keys) noexcept
     m_mediaKey      = keys.mediaKey;
     m_vrKte         = keys.vrKte;
     m_vrKt          = keys.vrKt;
-    m_apstb.store(keys.initialApstb, std::memory_order_relaxed);
+    m_apstbState.store(keys.initialApstb, std::memory_order_relaxed);
 }
 
 CpxmInitResult CpxmContext::initCppm(int fd, const OpticalDeviceOps& ops, const DvdaFileSystem& fs)
@@ -1613,7 +1719,7 @@ CpxmInitResult CpxmContext::initCprm(int fd, const OpticalDeviceOps& ops, const 
         return makeInitError(true, "Invalid /DVD_RTAV/VR_MANGR.IFO header for CPRM");
     }
 
-    const uint64_t kMu = c2G(*mediaKey, C2Key{idMedia}) & kMask56;
+    const uint64_t kMu = c2G(idMedia, C2Key{*mediaKey}) & kMask56;
     const uint64_t kT  = c2Dec(*vrKte, C2Key{kMu}) & kMask56;
 
     m_protection    = ProtectionType::Cprm;
@@ -1622,7 +1728,7 @@ CpxmInitResult CpxmContext::initCprm(int fd, const OpticalDeviceOps& ops, const 
     m_mediaKey      = *mediaKey;
     m_vrKte         = *vrKte;
     m_vrKt          = kT;
-    m_apstb.store(0U, std::memory_order_relaxed);
+    m_apstbState.store(0U, std::memory_order_relaxed);
     return CpxmInitResult{
         .ok            = true,
         .protection    = ProtectionType::Cprm,
@@ -1721,24 +1827,91 @@ bool CpxmContext::decryptCprmSector(std::span<uint8_t, kDvdBlockSize> sector, bo
         return true;
     }
 
-    std::array<uint8_t, kDvdBlockSize> tempBuf{};
-    const uint8_t cached = m_apstb.load(std::memory_order_relaxed);
-    std::memcpy(tempBuf.data(), sector.data(), kDvdBlockSize);
-    if(cprmDecryptBlock(tempBuf, m_vrKt, cached, preserveCci) == CprmBlockStatus::Decrypted) {
-        std::memcpy(sector.data(), tempBuf.data(), kDvdBlockSize);
+    const CprmSectorKind kind = detectCprmSectorKind(sector);
+    const uint16_t state      = m_apstbState.load(std::memory_order_relaxed);
+    const auto cached         = static_cast<uint8_t>(state & 0xFFU);
+    const bool confirmed      = (state & kApstbConfirmedFlag) != 0U;
+
+    if(kind == CprmSectorKind::DvdaLpcm) {
+        return cprmDecryptBlock(sector, m_vrKt, cached, kind, preserveCci) == CprmBlockStatus::Decrypted;
+    }
+
+    if(kind == CprmSectorKind::DvdaMlp) {
+        if(confirmed) {
+            return cprmDecryptBlock(sector, m_vrKt, cached, kind, preserveCci) == CprmBlockStatus::Decrypted;
+        }
+
+        // Start scanning 4 bytes before kCpxmHeaderSize so an AU header at [124..127] with its 28-byte major sync
+        // (including CRC-16) fully inside the encrypted [128, 2048) region is still detected.
+        const auto hasValidatedSync = [](const std::array<uint8_t, kDvdBlockSize>& buf) noexcept {
+            return findValidatedMajorSyncOffset(std::span<const uint8_t>(buf).subspan(kCpxmHeaderSize - 4U), 0U)
+                .has_value();
+        };
+
+        std::array<uint8_t, kDvdBlockSize> cachedBuf{};
+        std::memcpy(cachedBuf.data(), sector.data(), kDvdBlockSize);
+        if(cprmDecryptBlock(cachedBuf, m_vrKt, cached, kind, preserveCci) != CprmBlockStatus::Decrypted) {
+            return false;
+        }
+        if(hasValidatedSync(cachedBuf)) {
+            std::memcpy(sector.data(), cachedBuf.data(), kDvdBlockSize);
+            m_apstbState.store(static_cast<uint16_t>(kApstbConfirmedFlag | cached), std::memory_order_relaxed);
+            return true;
+        }
+
+        // Re-check atomic state in case another thread confirmed a different APSTB concurrently.
+        const uint16_t reloaded = m_apstbState.load(std::memory_order_relaxed);
+        if((reloaded & kApstbConfirmedFlag) != 0U) {
+            const auto confirmedApstb = static_cast<uint8_t>(reloaded & 0xFFU);
+            if(confirmedApstb != cached) {
+                return cprmDecryptBlock(sector, m_vrKt, confirmedApstb, kind, preserveCci)
+                    == CprmBlockStatus::Decrypted;
+            }
+            std::memcpy(sector.data(), cachedBuf.data(), kDvdBlockSize);
+            return true;
+        }
+
+        std::array<uint8_t, kDvdBlockSize> tempBuf{};
+        if(const auto found
+           = scanCprmApstb(sector, {.vrKt = m_vrKt, .skipApstb = cached, .kind = kind, .preserveCci = preserveCci},
+                           tempBuf, hasValidatedSync)) {
+            std::memcpy(sector.data(), tempBuf.data(), kDvdBlockSize);
+            m_apstbState.store(static_cast<uint16_t>(kApstbConfirmedFlag | *found), std::memory_order_relaxed);
+            return true;
+        }
+
+        // Minor-AU-only MLP sector without an embedded major sync: re-check if another thread confirmed APSTB during
+        // our scan; otherwise accept the cached APSTB decryption.
+        const uint16_t postScan = m_apstbState.load(std::memory_order_relaxed);
+        if((postScan & kApstbConfirmedFlag) != 0U) {
+            const auto confirmedApstb = static_cast<uint8_t>(postScan & 0xFFU);
+            if(confirmedApstb != cached) {
+                return cprmDecryptBlock(sector, m_vrKt, confirmedApstb, kind, preserveCci)
+                    == CprmBlockStatus::Decrypted;
+            }
+        }
+        std::memcpy(sector.data(), cachedBuf.data(), kDvdBlockSize);
         return true;
     }
 
-    for(unsigned int guess = 0; guess < 256U; ++guess) {
-        if(guess == cached) {
-            continue;
-        }
-        std::memcpy(tempBuf.data(), sector.data(), kDvdBlockSize);
-        if(cprmDecryptBlock(tempBuf, m_vrKt, static_cast<uint8_t>(guess), preserveCci) == CprmBlockStatus::Decrypted) {
-            std::memcpy(sector.data(), tempBuf.data(), kDvdBlockSize);
-            m_apstb.store(static_cast<uint8_t>(guess), std::memory_order_relaxed);
-            return true;
-        }
+    if(kind != CprmSectorKind::MpegVideo) {
+        return false;
+    }
+
+    std::array<uint8_t, kDvdBlockSize> tempBuf{};
+    std::memcpy(tempBuf.data(), sector.data(), kDvdBlockSize);
+    if(cprmDecryptBlock(tempBuf, m_vrKt, cached, kind, preserveCci) == CprmBlockStatus::Decrypted) {
+        std::memcpy(sector.data(), tempBuf.data(), kDvdBlockSize);
+        m_apstbState.store(static_cast<uint16_t>(kApstbConfirmedFlag | cached), std::memory_order_relaxed);
+        return true;
+    }
+
+    if(const auto found
+       = scanCprmApstb(sector, {.vrKt = m_vrKt, .skipApstb = cached, .kind = kind, .preserveCci = preserveCci}, tempBuf,
+                       [](const std::array<uint8_t, kDvdBlockSize>&) noexcept { return true; })) {
+        std::memcpy(sector.data(), tempBuf.data(), kDvdBlockSize);
+        m_apstbState.store(static_cast<uint16_t>(kApstbConfirmedFlag | *found), std::memory_order_relaxed);
+        return true;
     }
     return false;
 }

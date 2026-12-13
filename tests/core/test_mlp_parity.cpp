@@ -346,6 +346,111 @@ TEST(MlpHeaderTest, ParsesTrueHd13BitStream2AndAtmosFlag)
     EXPECT_FALSE(parseMajorSyncHeader(truncExt).has_value());
 }
 
+TEST(MlpHeaderTest, TrueHdChannelLayoutMatchesFfmpegOrderAndHasNoDuplicates)
+{
+    const auto makeTrueHdInfo = [](uint16_t chanMap) {
+        StreamInfo info;
+        info.streamId           = StreamId::Mlp;
+        info.mlpStreamType      = MlpStreamType::TrueHd;
+        info.channelArrangement = chanMap;
+        info.group1Bits         = 24U;
+        info.group1SampleRate   = 48000U;
+        uint8_t channels        = 0U;
+        for(size_t bit = 0; bit < kTrueHdTable.size(); ++bit) {
+            if((chanMap & (1U << bit)) != 0U) {
+                channels = static_cast<uint8_t>(channels + kTrueHdTable[bit].channels);
+            }
+        }
+        info.group1Channels = channels;
+        info.canDownmix     = true;
+        return info;
+    };
+
+    // 5.1 TrueHD (0x000F): FL, FR, FC, LFE, SL, SR
+    {
+        const auto info = makeTrueHdInfo(0x000FU);
+        EXPECT_EQ(info.channelLayout(false), (ChannelLayout{
+                                                 ChannelPosition::FrontLeft,
+                                                 ChannelPosition::FrontRight,
+                                                 ChannelPosition::FrontCenter,
+                                                 ChannelPosition::LFE,
+                                                 ChannelPosition::SideLeft,
+                                                 ChannelPosition::SideRight,
+                                             }));
+    }
+
+    // 7.1 TrueHD (0x004F): canonical FFmpeg AVChannel order places BackLeft/BackRight before SideLeft/SideRight.
+    {
+        const auto info = makeTrueHdInfo(0x004FU);
+        EXPECT_EQ(info.channelLayout(false), (ChannelLayout{
+                                                 ChannelPosition::FrontLeft,
+                                                 ChannelPosition::FrontRight,
+                                                 ChannelPosition::FrontCenter,
+                                                 ChannelPosition::LFE,
+                                                 ChannelPosition::BackLeft,
+                                                 ChannelPosition::BackRight,
+                                                 ChannelPosition::SideLeft,
+                                                 ChannelPosition::SideRight,
+                                             }));
+        EXPECT_EQ(info.channelLayout(true), (ChannelLayout{ChannelPosition::FrontLeft, ChannelPosition::FrontRight}));
+        EXPECT_EQ(info.defaultTitle(), "L-R-C-LFE-Ls-Rs-Lrs-Rrs 24/48000");
+    }
+
+    // 7.1 + Front Height (Lvh/Rvh + Cvh = 0x085F): TFL, TFC, TFR sorted in canonical AVChannel order.
+    {
+        const auto info = makeTrueHdInfo(0x085FU);
+        EXPECT_EQ(info.channelLayout(false), (ChannelLayout{
+                                                 ChannelPosition::FrontLeft,
+                                                 ChannelPosition::FrontRight,
+                                                 ChannelPosition::FrontCenter,
+                                                 ChannelPosition::LFE,
+                                                 ChannelPosition::BackLeft,
+                                                 ChannelPosition::BackRight,
+                                                 ChannelPosition::SideLeft,
+                                                 ChannelPosition::SideRight,
+                                                 ChannelPosition::TopFrontLeft,
+                                                 ChannelPosition::TopFrontCenter,
+                                                 ChannelPosition::TopFrontRight,
+                                             }));
+    }
+
+    // Extended layout with Ls/Rs + Lsd/Rsd + Lw/Rw (0x064F): Lsd/Rsd and Lw/Rw emit UnknownPosition
+    // instead of duplicating SideLeft/SideRight.
+    {
+        const auto info   = makeTrueHdInfo(0x064FU);
+        const auto layout = info.channelLayout(false);
+        EXPECT_EQ(layout, (ChannelLayout{
+                              ChannelPosition::FrontLeft,
+                              ChannelPosition::FrontRight,
+                              ChannelPosition::FrontCenter,
+                              ChannelPosition::LFE,
+                              ChannelPosition::BackLeft,
+                              ChannelPosition::BackRight,
+                              ChannelPosition::SideLeft,
+                              ChannelPosition::SideRight,
+                              ChannelPosition::UnknownPosition,
+                              ChannelPosition::UnknownPosition,
+                              ChannelPosition::UnknownPosition,
+                              ChannelPosition::UnknownPosition,
+                          }));
+    }
+
+    // Full 13-bit TrueHD channel map (0x1FFF): 20 channels, zero duplicate known channel positions.
+    {
+        const auto info   = makeTrueHdInfo(0x1FFFU);
+        const auto layout = info.channelLayout(false);
+        EXPECT_EQ(layout.size(), 20U);
+        for(size_t i = 0; i < layout.size(); ++i) {
+            if(layout[i] == ChannelPosition::UnknownPosition) {
+                continue;
+            }
+            for(size_t j = i + 1U; j < layout.size(); ++j) {
+                EXPECT_NE(layout[i], layout[j]) << "Duplicate channel position at indices " << i << " and " << j;
+            }
+        }
+    }
+}
+
 TEST(MlpParityTest, BitExactPcmParityAgainstSystemFfmpeg)
 {
     const auto tempDir = std::filesystem::temp_directory_path() / ("dvda_mlp_parity_" + std::to_string(::getpid()));

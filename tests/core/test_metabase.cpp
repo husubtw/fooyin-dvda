@@ -142,6 +142,32 @@ TEST(MetabaseStoreValidationTest, CaseInsensitiveIdTypePrefixAndMismatchRejectio
         EXPECT_FALSE(mb.readTrack(SubsongId::encode(1, 1, 3, false)).hasMetaTags());
     }
 
+    // Lowercase <store id> on disk is accepted case-insensitively on read, while new files write
+    // 32-char uppercase hex matching foo_input_dvda 0.8.2's hasher_md5_result::asString().
+    {
+        const auto lowerXmlPath = tmp.path() / "lower_existing.xml";
+        writeTextFile(lowerXmlPath, "<?xml version=\"1.0\" encoding=\"utf-8\"?><!--DVD-Audio metabase file-->"
+                                    "<root><store id=\""
+                                        + md5Lower
+                                        + "\" type=\"DVDA\" version=\"1.2\">"
+                                          "<track id=\"1.1.1\"><meta name=\"title\" value=\"Lowercase Store\"/></track>"
+                                          "</store></root>");
+        DvdaMetabase readLower;
+        ASSERT_TRUE(readLower.openFile(lowerXmlPath, md5Upper));
+        EXPECT_TRUE(readLower.canWrite());
+        EXPECT_EQ(readLower.readTrack(SubsongId::encode(1, 1, 1, false)).firstValue("TITLE"), "Lowercase Store");
+
+        const auto newXmlPath = tmp.path() / "new_store.xml";
+        DvdaMetabase createNew;
+        ASSERT_TRUE(createNew.openFile(newXmlPath, md5Lower));
+        TrackMetadata meta;
+        meta.setTagValue("TITLE", "Uppercase Store Id");
+        ASSERT_TRUE(createNew.writeTrack(SubsongId::encode(1, 1, 1, false), meta));
+        const std::string rawNew = readTextFile(newXmlPath);
+        EXPECT_NE(rawNew.find("<store id=\"" + md5Upper + "\" type=\"DVDA\" version=\"1.2\">"), std::string::npos);
+        EXPECT_EQ(rawNew.find("<store id=\"" + md5Lower + "\""), std::string::npos);
+    }
+
     // Wrong type prefix (non-"DVD") rejected
     {
         const auto xmlPath     = tmp.path() / "wrong_type.xml";

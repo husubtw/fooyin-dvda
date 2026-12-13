@@ -171,6 +171,100 @@ TEST(UdfDiscTest, OpensSyntheticUdfIsoEnumeratesAndDecodes)
     EXPECT_EQ(pcmOut.size(), pcmSamples.size());
 }
 
+TEST(UdfDiscTest, RejectsEncryptedIsoByPesScramblingBitsAndAllowsStaleMkb)
+{
+    const std::vector<uint8_t> pcmSamples(16, 0x11);
+    const std::vector<uint8_t> staleMkb{'D', 'V', 'D', 'A', 'U', 'D', 'I', 'O', '.', 'M', 'K', 'B', 0, 0, 0, 0};
+
+    // 1. Decrypted ISO containing a stale DVDAUDIO.MKB with PES_scrambling_control == 0 must open cleanly.
+    {
+        const auto plainAob = makePs1PcmSector({.g1BitsCode = 0, .g1RateCode = 0, .chAssign = 1}, pcmSamples);
+        const auto iso      = buildSyntheticUdfIso(
+            "DECRYPTED_STALE_MKB",
+            {
+                {"AUDIO_TS.IFO", makeSimpleAmgi(1)},
+                {"ATS_01_0.IFO", makeSimpleAtsi(0, {{.dm = 0xFF, .pts = 900000, .first = 0, .last = 0}})},
+                {"ATS_01_1.AOB", plainAob},
+                {"DVDAUDIO.MKB", staleMkb},
+            });
+        DvdaDisc disc;
+        ASSERT_TRUE(disc.openIso(std::make_shared<MemoryStream>(iso))) << disc.lastError();
+        EXPECT_EQ(disc.tracks().size(), 1U);
+    }
+
+    // 2. Scrambled LPCM ISO (PES_scrambling_control = 0x30) even without DVDAUDIO.MKB must return an error.
+    {
+        auto scrambledLpcm = makePs1PcmSector({.g1BitsCode = 0, .g1RateCode = 0, .chAssign = 1}, pcmSamples);
+        scrambledLpcm[20]  = static_cast<uint8_t>((scrambledLpcm[20] & 0xCFU) | 0x30U);
+        const auto iso     = buildSyntheticUdfIso(
+            "ENCRYPTED_LPCM",
+            {
+                {"AUDIO_TS.IFO", makeSimpleAmgi(1)},
+                {"ATS_01_0.IFO", makeSimpleAtsi(0, {{.dm = 0xFF, .pts = 900000, .first = 0, .last = 0}})},
+                {"ATS_01_1.AOB", scrambledLpcm},
+            });
+        DvdaDisc disc;
+        EXPECT_FALSE(disc.openIso(std::make_shared<MemoryStream>(iso)));
+        EXPECT_NE(disc.lastError().find("CPPM/CPRM"), std::string_view::npos) << disc.lastError();
+        EXPECT_TRUE(disc.tracks().empty());
+    }
+
+    // 3. Scrambled MLP ISO (PES_scrambling_control = 0x20 with DVDAUDIO.MKB) must return an error instead of 0 tracks.
+    {
+        auto scrambledMlp = makePs1MlpSector(std::vector<uint8_t>(64, 0xAA));
+        scrambledMlp[20]  = static_cast<uint8_t>((scrambledMlp[20] & 0xCFU) | 0x20U);
+        const auto iso    = buildSyntheticUdfIso(
+            "ENCRYPTED_MLP",
+            {
+                {"AUDIO_TS.IFO", makeSimpleAmgi(1)},
+                {"ATS_01_0.IFO", makeSimpleAtsi(0, {{.dm = 0xFF, .pts = 900000, .first = 0, .last = 0}})},
+                {"ATS_01_1.AOB", scrambledMlp},
+                {"DVDAUDIO.MKB", staleMkb},
+            });
+        DvdaDisc disc;
+        EXPECT_FALSE(disc.openIso(std::make_shared<MemoryStream>(iso)));
+        EXPECT_NE(disc.lastError().find("CPPM/CPRM"), std::string_view::npos) << disc.lastError();
+        EXPECT_TRUE(disc.tracks().empty());
+    }
+
+    // 4. Multi-titleset ISO where Titleset 1 is unencrypted and Titleset 2 is scrambled must be rejected.
+    {
+        const auto plainAob = makePs1PcmSector({.g1BitsCode = 0, .g1RateCode = 0, .chAssign = 1}, pcmSamples);
+        auto scrambledTs2   = plainAob;
+        scrambledTs2[20]    = static_cast<uint8_t>((scrambledTs2[20] & 0xCFU) | 0x30U);
+        const auto iso      = buildSyntheticUdfIso(
+            "MIXED_TS_ISO",
+            {
+                {"AUDIO_TS.IFO", makeSimpleAmgi(2)},
+                {"ATS_01_0.IFO", makeSimpleAtsi(0, {{.dm = 0xFF, .pts = 900000, .first = 0, .last = 0}})},
+                {"ATS_01_1.AOB", plainAob},
+                {"ATS_02_0.IFO", makeSimpleAtsi(0, {{.dm = 0xFF, .pts = 900000, .first = 0, .last = 0}})},
+                {"ATS_02_1.AOB", scrambledTs2},
+            });
+        DvdaDisc disc;
+        EXPECT_FALSE(disc.openIso(std::make_shared<MemoryStream>(iso)));
+        EXPECT_NE(disc.lastError().find("CPPM/CPRM"), std::string_view::npos) << disc.lastError();
+    }
+
+    // 5. Unpacked encrypted AUDIO_TS folder and standalone scrambled .aob without a decryptor must be rejected.
+    {
+        auto scrambledAob = makePs1PcmSector({.g1BitsCode = 0, .g1RateCode = 0, .chAssign = 1}, pcmSamples);
+        scrambledAob[20]  = static_cast<uint8_t>((scrambledAob[20] & 0xCFU) | 0x30U);
+
+        auto fs = std::make_unique<InMemoryFs>();
+        fs->add("AUDIO_TS.IFO", makeSimpleAmgi(1));
+        fs->add("ATS_01_0.IFO", makeSimpleAtsi(0, {{.dm = 0xFF, .pts = 900000, .first = 0, .last = 0}}));
+        fs->add("ATS_01_1.AOB", scrambledAob);
+        DvdaDisc dirDisc;
+        EXPECT_FALSE(dirDisc.openDirectory(std::move(fs)));
+        EXPECT_NE(dirDisc.lastError().find("CPPM/CPRM"), std::string_view::npos) << dirDisc.lastError();
+
+        DvdaDisc aobDisc;
+        EXPECT_FALSE(aobDisc.openStandaloneAob(std::make_shared<MemoryStream>(scrambledAob)));
+        EXPECT_NE(aobDisc.lastError().find("CPPM/CPRM"), std::string_view::npos) << aobDisc.lastError();
+    }
+}
+
 TEST(UdfDiscTest, BuiltinUdfFallbackMatchesLibdvdreadAndHandlesEdgeCases)
 {
     const std::vector<uint8_t> pcmSamples(16, 0x2A);

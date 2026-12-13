@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace dvda {
@@ -180,6 +182,7 @@ struct MlpPcmAssignment
 struct TrueHdChannelGroup
 {
     std::array<ChannelPosition, 2> positions{};
+    std::array<uint8_t, 2> avRanks{};
     std::array<const char*, 2> names{};
     uint8_t channels{0};
 };
@@ -392,29 +395,59 @@ inline constexpr std::array<MlpPcmAssignment, 21> kMlpPcmTable = {{
     },
 },};
 
+// TrueHD channel groups indexed by bit position 0..12 in the 13-bit channel map.
+// avRanks stores canonical FFmpeg AVChannel enum values so channelLayout() emits
+// channels in exact native AV_CHANNEL_ORDER_NATIVE order (e.g. BL/BR before SL/SR).
 inline constexpr std::array<TrueHdChannelGroup, 13> kTrueHdTable = {
     {
-        {.positions = {ChannelPosition::FrontLeft, ChannelPosition::FrontRight}, .names = {"L", "R"}, .channels = 2},
-        {.positions = {ChannelPosition::FrontCenter}, .names = {"C"}, .channels = 1},
-        {.positions = {ChannelPosition::LFE}, .names = {"LFE"}, .channels = 1},
-        {.positions = {ChannelPosition::SideLeft, ChannelPosition::SideRight}, .names = {"Ls", "Rs"}, .channels = 2},
+        {
+            .positions = {ChannelPosition::FrontLeft, ChannelPosition::FrontRight},
+            .avRanks   = {0, 1},
+            .names     = {"L", "R"},
+            .channels  = 2,
+        },
+        {.positions = {ChannelPosition::FrontCenter}, .avRanks = {2}, .names = {"C"}, .channels = 1},
+        {.positions = {ChannelPosition::LFE}, .avRanks = {3}, .names = {"LFE"}, .channels = 1},
+        {
+            .positions = {ChannelPosition::SideLeft, ChannelPosition::SideRight},
+            .avRanks   = {9, 10},
+            .names     = {"Ls", "Rs"},
+            .channels  = 2,
+        },
         {
             .positions = {ChannelPosition::TopFrontLeft, ChannelPosition::TopFrontRight},
+            .avRanks   = {12, 14},
             .names     = {"Lvh", "Rvh"},
             .channels  = 2,
         },
         {
             .positions = {ChannelPosition::FrontLeftOfCenter, ChannelPosition::FrontRightOfCenter},
+            .avRanks   = {6, 7},
             .names     = {"Lc", "Rc"},
             .channels  = 2,
         },
-        {.positions = {ChannelPosition::BackLeft, ChannelPosition::BackRight}, .names = {"Lrs", "Rrs"}, .channels = 2},
-        {.positions = {ChannelPosition::BackCenter}, .names = {"Cs"}, .channels = 1},
-        {.positions = {ChannelPosition::TopCenter}, .names = {"Ts"}, .channels = 1},
-        {.positions = {ChannelPosition::SideLeft, ChannelPosition::SideRight}, .names = {"Lsd", "Rsd"}, .channels = 2},
-        {.positions = {ChannelPosition::SideLeft, ChannelPosition::SideRight}, .names = {"Lw", "Rw"}, .channels = 2},
-        {.positions = {ChannelPosition::TopFrontCenter}, .names = {"Cvh"}, .channels = 1},
-        {.positions = {ChannelPosition::LFE2}, .names = {"LFE2"}, .channels = 1},
+        {
+            .positions = {ChannelPosition::BackLeft, ChannelPosition::BackRight},
+            .avRanks   = {4, 5},
+            .names     = {"Lrs", "Rrs"},
+            .channels  = 2,
+        },
+        {.positions = {ChannelPosition::BackCenter}, .avRanks = {8}, .names = {"Cs"}, .channels = 1},
+        {.positions = {ChannelPosition::TopCenter}, .avRanks = {11}, .names = {"Ts"}, .channels = 1},
+        {
+            .positions = {ChannelPosition::UnknownPosition, ChannelPosition::UnknownPosition},
+            .avRanks   = {33, 34},
+            .names     = {"Lsd", "Rsd"},
+            .channels  = 2,
+        },
+        {
+            .positions = {ChannelPosition::UnknownPosition, ChannelPosition::UnknownPosition},
+            .avRanks   = {31, 32},
+            .names     = {"Lw", "Rw"},
+            .channels  = 2,
+        },
+        {.positions = {ChannelPosition::TopFrontCenter}, .avRanks = {13}, .names = {"Cvh"}, .channels = 1},
+        {.positions = {ChannelPosition::LFE2}, .avRanks = {35}, .names = {"LFE2"}, .channels = 1},
     },
 };
 
@@ -557,12 +590,19 @@ struct StreamInfo
             return layout;
         }
         if(streamId == StreamId::Mlp && mlpStreamType == MlpStreamType::TrueHd) {
+            std::vector<std::pair<uint8_t, ChannelPosition>> ranked;
             for(size_t i = 0; i < kTrueHdTable.size(); ++i) {
                 if(((static_cast<uint32_t>(channelArrangement) >> i) & 1U) != 0U) {
                     for(uint8_t j = 0; j < kTrueHdTable[i].channels; ++j) {
-                        layout.push_back(kTrueHdTable[i].positions[j]);
+                        ranked.emplace_back(kTrueHdTable[i].avRanks[j], kTrueHdTable[i].positions[j]);
                     }
                 }
+            }
+            std::ranges::sort(ranked, {}, &std::pair<uint8_t, ChannelPosition>::first);
+            layout.reserve(ranked.size());
+            for(const auto& [rank, pos] : ranked) {
+                (void)rank;
+                layout.push_back(pos);
             }
         }
         return layout;

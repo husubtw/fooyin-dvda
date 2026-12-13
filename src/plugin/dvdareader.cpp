@@ -380,7 +380,7 @@ bool DvdaReader::readTrack(const AudioSource& /*source*/, Track& track)
     }
 
     track.setExtraProperty(QLatin1String{SubsongIdProperty}, formatSubsongId(dt.subsongId),
-                           Track::ExtraPropertyReloadPolicy::Preserve);
+                           Track::ExtraPropertyReloadPolicy::Replace);
 
     for(const auto& metaTag : dt.metadata.tags) {
         applyMetaTagToTrack(metaTag, dt.metadata, track);
