@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: |
@@ -101,7 +101,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload bundle artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: fooyin-dvda-linux-x64-bundle
           path: |
@@ -117,7 +117,8 @@ jobs:
             printf '> **ABI Compatibility Notice:** The attached `.fyplugin` bundle targets **Ubuntu 24.04 / fooyin %s SDK / Qt %s (`x86_64`)**. It will not load on Arch Linux, Fedora, or Flatpak. Build from source on those systems using the [README](%s/%s#install).\n' \
               "${FOOYIN_SDK_VERSION}" "${FOOYIN_QT_VERSION}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}"
             printf '>\n'
-            printf '> **Fooyin compatibility:** The bundle built against the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) works on both fooyin `0.16.0` and `0.16.1`.\n\n'
+            printf '> **Fooyin compatibility:** The bundle built against the fooyin `%s` SDK (`org.fooyin.fooyin.plugin/2`) works on fooyin `0.16.x`.\n\n' \
+              "${FOOYIN_SDK_VERSION}"
             awk -v ver="${VERSION}" '
               index($0, "## [" ver "]") == 1 { start=1; next }
               /^(## \[|\[[^]]+\]:)/ && start { exit }

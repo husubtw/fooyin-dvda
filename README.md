@@ -1,10 +1,11 @@
 # fooyin-dvda
 
 [![CI](https://github.com/husubtw/fooyin-dvda/actions/workflows/ci.yml/badge.svg)](https://github.com/husubtw/fooyin-dvda/actions/workflows/ci.yml)
-[![Fooyin 0.16.0](https://img.shields.io/badge/Fooyin-0.16.0-blue.svg)](https://github.com/fooyin/fooyin)
+[![Release](https://img.shields.io/github/v/release/husubtw/fooyin-dvda)](https://github.com/husubtw/fooyin-dvda/releases/latest)
+[![Fooyin 0.16.x](https://img.shields.io/badge/Fooyin-0.16.x-blue.svg)](https://github.com/fooyin/fooyin)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooyin/fooyin) (`>= 0.15.1`, tested on `0.15.1` and `0.16.0`) with `foo_input_dvda`-compatible XML v1.2 `dvda_metabase` tag and cover storage. Fooyin core handles standard audio containers (FLAC, WAV, MP3, Opus, DSF/DFF) and audio CDs; this plugin adds DVD-Audio `.iso`, `AUDIO_TS.IFO`, `.aob`, `.mlp`, and `.thd` playback while leaving Scarletbook SACD `.iso` images to `fooyin-sacdiso`.
+DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooyin/fooyin) (`>= 0.15.1`, tested on `0.15.1` and `0.16.x`) with `foo_input_dvda`-compatible XML v1.2 `dvda_metabase` tag and cover storage. Fooyin core handles standard audio containers (FLAC, WAV, MP3, Opus, DSF/DFF) and audio CDs; this plugin adds DVD-Audio `.iso`, `AUDIO_TS.IFO`, `.aob`, `.mlp`, and `.thd` playback while leaving Scarletbook SACD `.iso` images to `fooyin-sacdiso`.
 
 ## Features
 
@@ -18,9 +19,9 @@ DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooy
 
 ## Compatibility & Requirements
 
-- **Tested platforms:** Linux with fooyin `0.15.1` and `0.16.0` (Arch Linux, Fedora 45, Ubuntu 24.04 SDK).
-- **Plugin ABI:** Native C++ binaries bind to the fooyin plugin IID and Qt 6 ABI. Rebuild or reinstall after fooyin upgrades.
-- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 (`x86_64`) with Qt `6.4` and the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`). These `fooyin0.16.0` SDK bundles work on both fooyin `0.16.0` and `0.16.1`. Build from source on Arch Linux, Fedora, or Flatpak.
+- **Tested platforms:** Linux with fooyin `0.15.1` and `0.16.x` (Arch Linux, Fedora 45, Ubuntu 24.04 SDK).
+- **Plugin ABI:** Native C++ binaries bind to `FOOYIN_PLUGIN_IID` (`org.fooyin.fooyin.plugin/2` on fooyin `0.15.1` and `0.16.x`) and the Qt 6 ABI. Rebuild or reinstall after fooyin upgrades.
+- **Prebuilt releases:** GitHub Release `.fyplugin` bundles target Ubuntu 24.04 (`x86_64`) with Qt `6.4` and the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`). These `fooyin0.16.0` SDK bundles work on fooyin `0.16.x`. Build from source on Arch Linux, Fedora, or Flatpak.
 - **Build dependencies:** C++23 compiler (GCC or Clang), CMake `>= 3.21`, Ninja, `pkg-config`, Qt 6 (`qt6-base >= 6.4`), fooyin `>= 0.15.1` headers/SDK, FFmpeg (`libavcodec >= 60`, `libavutil >= 58`, tested up to FFmpeg `9.1`), `libdvdread >= 6.1` (`DVDOpenStreamAudio` on `>= 7.0`, `DVDOpenStream2` plus built-in UDF 1.02 fallback on `6.1.x`), and `pugixml`. Fedora `ffmpeg-free` packages build the plugin; MLP-encoder CLI tests require full FFmpeg.
 - **Optional verification tools:** `clang` (`clang++`), `gtest`, `clang-format`, `clang-tidy`, and `python3` for `./scripts/verify.sh`.
 
@@ -38,9 +39,9 @@ DVD-Audio input plugin (`fyplugin_dvda.so`) for [fooyin](https://github.com/fooy
 ### Prebuilt `.fyplugin` (Ubuntu 24.04 x64)
 
 > [!IMPORTANT]
-> The release `.fyplugin` targets Ubuntu 24.04 (`x86_64`) with Qt `6.4` and the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`). These `fooyin0.16.0` SDK bundles work on both fooyin `0.16.0` and `0.16.1`. They do not load on Arch Linux, Fedora, or Flatpak; build from source on those systems.
+> The release `.fyplugin` targets Ubuntu 24.04 (`x86_64`) with Qt `6.4` and the fooyin `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`). These `fooyin0.16.0` SDK bundles work on fooyin `0.16.x`. They do not load on Arch Linux, Fedora, or Flatpak; build from source on those systems.
 
-1. Download `fooyin-dvda-<tag>-ubuntu24.04-fooyin0.16.0-qt6.4-x64.fyplugin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/husubtw/fooyin-dvda/releases).
+1. Download `fooyin-dvda-<tag>-ubuntu24.04-fooyin0.16.0-qt6.4-x64.fyplugin` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/husubtw/fooyin-dvda/releases/latest).
 2. Verify the checksum: `sha256sum -c SHA256SUMS.txt`
 3. Install in fooyin via **Settings → Plugins → Install...** (or drag and drop onto the Plugins page) and restart fooyin.
 
@@ -94,6 +95,8 @@ cmake --build --preset release
 cmake --install build-release --prefix ~/.local
 ```
 
+Builds against the `0.16.0` SDK (`org.fooyin.fooyin.plugin/2`) target fooyin `0.16.x`.
+
 ### Build a `.fyplugin` Bundle
 
 ```bash
@@ -137,8 +140,8 @@ By default, `fooyin-dvda` stores XML v1.2 metadata and cover art in `<AppDataLoc
 
 - **Standalone stream tag writes:** `fooyin-dvda` rejects `dvda_metabase` tag and cover writes on standalone `.aob`, `.mlp`, and `.thd` files.
 - **Stereo downmix subsongs:** `fooyin-dvda` skips XML tag writes on stereo downmix subsongs so edits target the native multichannel subsong.
-- **Batch-editing multi-subsong `.iso` tags (`fooyin 0.15.1` / `0.16.0`):** Stop playback before batch-editing tags across subsongs of an `.iso` image so the active playback handle does not conflict with metadata updates.
-- **Write permissions for tag/cover writes (`fooyin 0.15.1` / `0.16.0`):** Fooyin checks write permission on the target track path before invoking plugin tag or cover write handlers, including when `fooyin-dvda` writes to the central `dvda_metabase` store.
+- **Batch-editing multi-subsong `.iso` tags (`fooyin 0.15.1` / `0.16.x`):** Stop playback before batch-editing tags across subsongs of an `.iso` image so the active playback handle does not conflict with metadata updates.
+- **Write permissions for tag/cover writes (`fooyin 0.15.1` / `0.16.x`):** Fooyin checks write permission on the target track path before invoking plugin tag or cover write handlers, including when `fooyin-dvda` writes to the central `dvda_metabase` store.
 - **Optical CPPM/CPRM access:** Physical copy-protected discs require read access to `/dev/sr*` (such as membership in the `optical` or `cdrom` group).
 
 ## Development & Testing
